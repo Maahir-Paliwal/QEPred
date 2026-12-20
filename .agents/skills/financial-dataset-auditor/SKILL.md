@@ -1,9 +1,16 @@
-# Skill: Financial Dataset Auditor
+---
+name: financial-dataset-auditor
+description: Assess financial dataset coverage, quality, exclusions, and sample size. Use when deciding whether acquired data supports the planned experiment.
+---
+
+# Financial Dataset Auditor
 
 Determine whether a dataset is suitable for testing a financial hypothesis.
 
 ## Audit
+
 Check:
+
 - sample count and effective independent observations
 - time coverage
 - entity coverage
@@ -25,7 +32,9 @@ Measure coverage by year and entity, not only globally.
 Estimate whether sample size supports the proposed model complexity.
 
 ## Output
+
 Return:
+
 - dataset summary
 - major quality risks
 - exclusions

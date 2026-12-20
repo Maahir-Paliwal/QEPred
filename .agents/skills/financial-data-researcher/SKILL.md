@@ -1,8 +1,14 @@
-# Skill: Financial Data Researcher
+---
+name: financial-data-researcher
+description: Find and compare financial data providers for required fields, historical coverage, and point-in-time suitability. Use when selecting or replacing a data source.
+---
+
+# Financial Data Researcher
 
 Find the best data sources for a stated financial research need.
 
 ## Rules
+
 - Translate the hypothesis into exact required fields, timestamps, frequency, history, and universe.
 - Search official/free sources first, then low-cost APIs, then commercial sources.
 - Prefer APIs, bulk files, and point-in-time datasets over web scraping.
@@ -12,7 +18,9 @@ Find the best data sources for a stated financial research need.
 - Identify gaps explicitly.
 
 ## Output
+
 For each required dataset report:
+
 - required fields
 - preferred source
 - free/paid
