@@ -1,0 +1,225 @@
+from datetime import UTC, date, datetime
+
+import pytest
+
+from qepred.xbrl import (
+    Builder,
+    Calendar,
+    Fact,
+    Result,
+    deduplicate,
+    extract,
+    index_filings,
+    ratio,
+)
+from tests.fixtures.companyfacts import (
+    FILINGS,
+    FY,
+    M9,
+    Q1,
+    Q2,
+    Q4,
+    SHARES,
+    M,
+    base,
+    facts_json,
+    quarter,
+    row,
+)
+
+NOW = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+# accession: form, acceptance (UTC). 15:00 UTC is mid-session; 23:00 UTC is after 17:30 ET.
+def build(concepts, units=None, accepted=None, reference=None) -> Result:
+    found, audit = extract("c", facts_json(concepts, units))
+    found, conflicts = deduplicate("c", found)
+    filings = index_filings(found, FILINGS if accepted is None else accepted)
+    result = Builder("c", 1, found, filings, reference).build(NOW, date(2014, 1, 1))
+    result.audit[:0] = audit + conflicts
+    return result
+
+
+def notes(result, kind, end=None):
+    return [
+        a.reason
+        for a in result.audit
+        if a.kind == kind and (end is None or a.period_end == date.fromisoformat(end))
+    ]
+
+
+def test_q4_flows_are_derived_from_year_to_date_but_eps_is_not():
+    result = build(base())
+    q4 = quarter(result.original, Q4[1])
+    assert (q4.fiscal_year, q4.fiscal_quarter, q4.revenue) == (2019, 4, 130 * M)
+    assert q4.eps is None and q4.diluted_shares is None
+    # Accepted after 17:30 ET, so available from 06:00 ET on the next session.
+    assert q4.effective_timestamp == datetime(2020, 2, 21, 11, tzinfo=UTC)
+    assert notes(result, "derived", Q4[1]) == ["Revenues: year-to-date k1 minus q3"]
+    missing = notes(result, "missing", Q4[1])
+    assert any("eps is not additive" in m for m in missing)
+    q2 = quarter(result.original, Q2[1])
+    assert (q2.revenue, q2.eps, q2.diluted_shares) == (110 * M, 1.1, 10e6)
+    assert q2.effective_timestamp == FILINGS["q2"][1]
+    assert q2.retrieval_timestamp == NOW
+    assert q2.basis.split_basis == "c:as-filed:x1" and q2.basis.eps_basis == "GAAP"
+
+
+def test_reported_three_month_q4_eps_is_used():
+    concepts = base()
+    concepts["EarningsPerShareDiluted"].append(row(Q4, 1.3, "k1"))
+    q4 = quarter(build(concepts).original, Q4[1])
+    assert (q4.eps, q4.revenue) == (1.3, 130 * M)
+
+
+def test_restatement_is_a_new_vintage_and_never_overwrites_the_original():
+    concepts = base()
+    concepts["Revenues"].append(row(Q1, 90 * M, "b1"))
+    result = build(concepts)
+    original, restated = quarter(result.original, Q1[1]), quarter(result.restated, Q1[1])
+    assert (original.revenue, original.effective_timestamp) == (100 * M, FILINGS["q1"][1])
+    assert (restated.revenue, restated.effective_timestamp) == (90 * M, FILINGS["b1"][1])
+    assert restated.eps == 1.0  # unchanged fields carry forward from earlier filings
+    assert notes(result, "restated", Q1[1]) == ["values; changed: revenue"]
+    assert {p.vintage for p in result.provenance if p.source_id == original.source_id} == {
+        "original",
+        "restated",
+    }
+
+
+def test_identical_comparatives_add_no_vintage():
+    concepts = base()
+    concepts["Revenues"].append(row(Q1, 100 * M, "b1"))
+    assert quarter(build(concepts).restated, Q1[1]) is None
+
+
+def test_annual_total_revised_without_its_year_to_date_is_not_subtracted():
+    concepts = base()
+    concepts["Revenues"].append(row(FY, 400 * M, "k2"))
+    result = build(concepts)
+    assert quarter(result.restated, Q4[1]) is None
+    assert quarter(result.original, Q4[1]).revenue == 130 * M
+
+
+def test_annual_filing_that_restated_the_prior_year_blocks_derivation():
+    concepts = base()
+    concepts["Revenues"] += [
+        row(("2018-01-01", "2018-09-30"), 280 * M, "q0"),
+        row(("2018-01-01", "2018-09-30"), 280 * M, "q3"),
+        row(("2018-01-01", "2018-12-31"), 350 * M, "k1"),  # the prior year changed in the 10-K
+    ]
+    accepted = {**FILINGS, "q0": ("10-Q", datetime(2018, 11, 1, 15, tzinfo=UTC))}
+    result = build(concepts, accepted=accepted)
+    assert quarter(result.original, Q4[1]) is None
+    [reason] = notes(result, "excluded", Q4[1])
+    assert "k1 restated the prior year but q3 did not" in reason
+
+
+def test_in_year_restatement_is_flagged_but_derivation_uses_year_to_date():
+    concepts = base()
+    concepts["Revenues"] = [r for r in concepts["Revenues"] if (r["start"], r["end"]) != M9]
+    concepts["Revenues"].append(row(M9, 340 * M, "q3"))  # Q1 was restated inside the year
+    result = build(concepts)
+    assert quarter(result.original, Q4[1]).revenue == 120 * M
+    assert any("in-year restatement" in n for n in notes(result, "flag", Q4[1]))
+
+
+def test_split_restates_per_share_values_in_a_new_basis():
+    concepts = base()
+    concepts["EarningsPerShareDiluted"].append(row(Q1, 0.25, "b1"))
+    concepts[SHARES].append(row(Q1, 40e6, "b1"))
+    result = build(concepts)
+    original, restated = quarter(result.original, Q1[1]), quarter(result.restated, Q1[1])
+    assert [s.ratio for s in result.splits] == [4]
+    assert (original.eps, original.basis.split_basis) == (1.0, "c:as-filed:x1")
+    assert (restated.eps, restated.diluted_shares) == (0.25, 40e6)
+    assert restated.basis.split_basis == "c:as-filed:x4"
+    assert notes(result, "restated", Q1[1]) == ["split; changed: diluted_shares, eps"]
+    # Q2 was never restated, so it keeps its as-filed basis. Consumers must align it.
+    assert quarter(result.original, Q2[1]).basis.split_basis == "c:as-filed:x1"
+
+
+def test_old_basis_eps_is_not_carried_into_a_post_split_vintage():
+    concepts = base()
+    concepts[SHARES].append(row(Q1, 40e6, "b1"))  # restated shares, but no restated EPS
+    restated = quarter(build(concepts).restated, Q1[1])
+    assert restated.eps is None and restated.diluted_shares == 40e6
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(4.0, 4), (7.02, 7), (1.5, 1.5), (0.1, 0.1), (1.0, None), (1.3, None), (1e6, None)],
+)
+def test_split_ratio(value, expected):
+    assert ratio(value) == expected
+
+
+def test_unit_mismatch_is_audited_and_not_used():
+    concepts = base()
+    concepts["EarningsPerShareDiluted"] = [row(Q1, 1.0, "q1")]
+    result = build(concepts, units={"EarningsPerShareDiluted": "pure"})
+    assert quarter(result.original, Q1[1]).eps is None
+    assert "unit pure is not USD/shares" in notes(result, "excluded", Q1[1])[0]
+
+
+def test_mis_scaled_shares_are_dropped():
+    concepts = base()
+    concepts["NetIncomeLoss"] = [row(Q1, 10e6, "q1")]
+    concepts[SHARES] = [row(Q1, 10, "q1")]  # millions tagged as ones
+    result = build(concepts)
+    q1 = quarter(result.original, Q1[1])
+    assert q1.diluted_shares is None and q1.net_income == 10e6
+    assert any("scale error" in m for m in notes(result, "missing", Q1[1]))
+
+
+def test_conflicting_values_and_proxy_filings_are_excluded():
+    concepts = base()
+    concepts["Revenues"].append(row(Q1, 101 * M, "q1"))
+    concepts["NetIncomeLoss"] = [row(FY, 46 * M, "p1") | {"form": "DEF 14A"}]
+    result = build(concepts)
+    assert quarter(result.original, Q1[1]).revenue is None
+    excluded = notes(result, "excluded")
+    assert any("conflicting values in one filing" in e for e in excluded)
+    assert any("DEF 14A is not a financial statement" in e for e in excluded)
+
+
+def test_quarter_without_revenue_or_eps_is_audited():
+    concepts = base()
+    concepts["NetIncomeLoss"] = [row(("2019-10-01", "2019-12-31"), 13 * M, "k1")]
+    concepts["Revenues"] = [r for r in concepts["Revenues"] if r["accn"] != "k1"]
+    result = build(concepts)
+    assert quarter(result.original, Q4[1]) is None
+    assert notes(result, "excluded", Q4[1]) == ["no usable revenue or EPS for this quarter."]
+
+
+def test_unknown_acceptance_uses_a_conservative_filing_date_bound():
+    accepted = {k: v for k, v in FILINGS.items() if k != "q2"}
+    result = build(base(), accepted=accepted)
+    q2 = quarter(result.original, Q2[1])
+    assert q2.effective_timestamp == datetime(2019, 8, 2, 10, tzinfo=UTC)  # 06:00 ET next day
+    assert any("acceptance time unknown" in n for n in notes(result, "flag", Q2[1]))
+
+
+def test_shared_quarter_convention_overrides_the_year_end_rule():
+    period = tuple(date.fromisoformat(d) for d in Q1)
+    result = build(base(), reference={period: (2020, 1)})
+    q1 = quarter(result.original, Q1[1])
+    assert (q1.fiscal_year, q1.fiscal_quarter) == (2020, 1)
+    assert "year-end rule gives (2019, 1)" in notes(result, "flag", Q1[1])[0]
+    assert "not a secfacts.periods quarter" in notes(result, "flag", Q2[1])[0]
+
+
+def fact(start, end):
+    return Fact("revenue", "Revenues", start, end, 1.0, "a", "10-K", end, None, None)
+
+
+def test_fiscal_years_follow_the_year_end_month():
+    retail = Calendar.of([fact(date(2023, 1, 30), date(2024, 1, 28))])
+    assert retail.label(date(2023, 1, 30), date(2023, 4, 30)) == (2023, 1)
+    assert retail.label(date(2023, 10, 30), date(2024, 1, 28)) == (2023, 4)
+    assert retail.label(date(2024, 1, 29), date(2024, 4, 28)) == (2024, 1)  # after the 10-K
+    weeks = Calendar.of([fact(date(2016, 1, 4), date(2017, 1, 1))])  # 52/53-week year
+    assert weeks.label(date(2016, 10, 3), date(2017, 1, 1)) == (2016, 4)
+    september = Calendar.of([fact(date(2019, 9, 29), date(2020, 9, 26))])
+    assert september.label(date(2020, 6, 28), date(2020, 9, 26)) == (2020, 4)
+    assert september.label(date(2019, 11, 1), date(2020, 1, 31)) is None  # not aligned
