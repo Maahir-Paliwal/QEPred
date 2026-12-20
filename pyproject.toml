@@ -16,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 encoder = [
     "onnxruntime>=1.20",
-    "tokenizers>=0.21",
+    "tokenizers>=0.21,<1",
 ]
 
 [dependency-groups]

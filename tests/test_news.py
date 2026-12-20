@@ -72,3 +72,37 @@ def test_news_vintages_and_failure(data):
     db.retrievals[r.company] = [r.model_copy(update={"article_count": 0})]
     features, pools, _ = news_features(get(), r.start, r.end, encoder)
     assert features["total_article_count"] == 0 and pools == {}
+
+
+def test_local_onnx_and_cache(data, tmp_path, monkeypatch):
+    """Both fixture graphs return a single row [0, 1, 2] for any input."""
+    import json
+    from pathlib import Path
+    from shutil import copyfile
+
+    tokens = pytest.importorskip("tokenizers")
+    pytest.importorskip("onnxruntime")
+    db, existing, r = data
+    root = tmp_path / "local"
+    for name in ("embedding", "sentiment"):
+        folder = root / name
+        folder.mkdir(parents=True)
+        tokenizer = tokens.Tokenizer(
+            tokens.models.WordLevel(vocab={"[UNK]": 0, "Fictional": 1}, unk_token="[UNK]")
+        )
+        tokenizer.pre_tokenizer = tokens.pre_tokenizers.Whitespace()
+        tokenizer.save(str(folder / "tokenizer.json"))
+        copyfile(Path(__file__).parent / "fixtures" / "constant.onnx", folder / "model.onnx")
+    info = dict(model_version="constant", available_at="2010-01-01T00:00Z", dimensions=3)
+    (root / "encoder.json").write_text(json.dumps(info))
+    encoder = Encoder(root, existing.db)
+    article = db.articles[r.company][0]
+    result = encoder.encode(article)
+    assert result.vector == [0.0, 1.0, 2.0]
+    assert result.sentiment == pytest.approx(-0.1546979, abs=1e-6)
+    monkeypatch.setattr(encoder.embedding, "predict", lambda text: pytest.fail("cache miss"))
+    assert encoder.encode(article) == result
+    (root / "encoder.json").write_text(json.dumps(info | {"positive_index": 2}))
+    revised = Encoder(root, existing.db)
+    assert revised.identity != encoder.identity
+    assert revised.encode(article).sentiment > 0

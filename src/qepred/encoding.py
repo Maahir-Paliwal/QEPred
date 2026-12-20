@@ -46,6 +46,7 @@ class Network:
         self.tokenizer = import_module("tokenizers").Tokenizer.from_file(
             str(path / "tokenizer.json")
         )
+        self.tokenizer.no_padding()  # one article per call, no padding in the mean
         self.tokenizer.enable_truncation(max_length=256)
         self.model = import_module("onnxruntime").InferenceSession(
             str(path / "model.onnx"), providers=["CPUExecutionProvider"]
@@ -86,7 +87,7 @@ class Encoder:
             ]
         )
         self.versions = {str(p.relative_to(path)): checksum(p) for p in files}
-        self.versions["preprocessing"] = "headline-newline-summary-v1-mean256"
+        self.versions["preprocessing"] = "headline-newline-summary-v2-unpadded-mean256"
         if not self.precomputed:
             self.versions.update({name: version(name) for name in ("onnxruntime", "tokenizers")})
         self.identity = text_id(json.dumps(self.versions, sort_keys=True))
