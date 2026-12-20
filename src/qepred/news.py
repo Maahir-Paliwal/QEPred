@@ -26,19 +26,38 @@ class Story:
     syndication_count: int = 1
 
 
-def duplicate(story: Story, other: Story) -> bool:
-    same_source = story.article.publisher == other.article.publisher
+# Minimum normalized-headline similarity to merge, keyed by same publisher. A publisher
+# does not syndicate to itself, so its near-repeats need a closer match.
+TEXT_ONLY = {False: 0.9, True: 0.95}
+WITH_EMBEDDING = {False: 0.65, True: 0.82}  # only with a calibrated embedding threshold
+WINDOW = timedelta(hours=48)
+
+
+def cosine(a: list[float], b: list[float]) -> float:
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+
+def duplicate(story: Story, other: Story, threshold: float | None) -> bool:
+    """Headline, publisher and, when calibrated for this encoder, embedding similarity.
+
+    Raw cosine scales differ by encoder (ChronoBERT scores unrelated headlines ~0.97),
+    so embeddings count only with an encoder-specific threshold. Timing is in `cluster`.
+    """
     if story.normalized and story.normalized == other.normalized:
         return True
+    same_source = story.article.publisher == other.article.publisher
     similarity = SequenceMatcher(None, story.normalized, other.normalized).ratio()
-    if similarity < 0.65:
-        return False
-    a, b = story.encoding.vector, other.encoding.vector
-    cosine = np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))
-    return bool(cosine >= (0.95 if same_source else 0.9) and (similarity >= 0.82 or cosine >= 0.98))
+    if similarity >= TEXT_ONLY[same_source]:
+        return True
+    return (
+        threshold is not None
+        and similarity >= WITH_EMBEDDING[same_source]
+        and cosine(story.encoding.vector, other.encoding.vector) >= threshold
+    )
 
 
 def cluster(articles: list[Article], encoder: Encoder) -> list[Story]:
+    threshold = encoder.info.duplicate_threshold
     stories: list[Story] = []
     for article in sorted(articles, key=lambda a: (a.published, a.source, a.source_id)):
         story = Story(
@@ -47,10 +66,10 @@ def cluster(articles: list[Article], encoder: Encoder) -> list[Story]:
             " ".join(re.findall(r"\w+", article.headline.casefold())),
         )
         for earlier in reversed(stories):
-            if article.published - earlier.article.published > timedelta(hours=48):
+            if article.published - earlier.article.published > WINDOW:
                 stories.append(story)
                 break
-            if duplicate(story, earlier):
+            if duplicate(story, earlier, threshold):
                 earlier.syndication_count += 1
                 break
         else:

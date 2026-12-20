@@ -4,9 +4,9 @@ from datetime import timedelta
 import pytest
 
 from qepred.archive import Archive
-from qepred.encoding import Encoder, article_text
+from qepred.encoding import Embedding, Encoder, article_text
 from qepred.financials import Evidence
-from qepred.news import articles_as_of, news_features, window
+from qepred.news import articles_as_of, cluster, cosine, duplicate, news_features, window
 from qepred.timing import Excluded
 from tests.fixtures.synthetic import encoder_info, generate
 
@@ -106,3 +106,70 @@ def test_local_onnx_and_cache(data, tmp_path, monkeypatch):
     revised = Encoder(root, existing.db)
     assert revised.identity != encoder.identity
     assert revised.encode(article).sentiment > 0
+
+
+def vector(slope):
+    return [1.0, slope, 0.0]
+
+
+class Fixed:
+    """Fake encoder with near-collinear vectors, like raw mean-pooled ChronoBERT."""
+
+    def __init__(self, base, threshold, slopes):
+        self.info = base.info.model_copy(update={"duplicate_threshold": threshold})
+        self.slopes = slopes
+
+    def encode(self, article):
+        vector_ = vector(self.slopes[article.headline])
+        return Embedding(text_sha256="0" * 64, vector=vector_, sentiment=0)
+
+
+def variant(first, hours, headline, publisher):
+    return first.model_copy(
+        update={
+            "source_id": f"copy{hours}",
+            "headline": headline,
+            "publisher": publisher,
+            "published": first.published + timedelta(hours=hours),
+        }
+    )
+
+
+@pytest.mark.parametrize("threshold", [None, 0.995])
+def test_dedup_with_and_without_embedding_threshold(data, threshold):
+    db, encoder, r = data
+    first = db.articles[r.company][0]
+    plant, officer = "Acme Corp opens new plant in Ohio", "Acme Corp names new CFO"
+    beat, update = "Acme beats estimates and raises outlook", "UPDATE 1-Acme beats, raises outlook"
+    third, second = "Acme reports third quarter results", "Acme reports second quarter results"
+    slopes = {plant: 0.2, "acme corp OPENS new plant in ohio!": 0.2, officer: 0.25}
+    slopes |= {beat: 0.5, update: 0.5, third: 0.0, second: 0.15}
+    articles = [
+        variant(first, 1, plant, "wire"),
+        variant(first, 2, "acme corp OPENS new plant in ohio!", "other"),  # syndicated copy
+        variant(first, 3, officer, "wire"),  # unrelated, raw cosine 0.9988
+        variant(first, 4, beat, "wire"),
+        variant(first, 5, update, "other"),  # paraphrase
+        variant(first, 6, third, "wire"),
+        variant(first, 7, second, "other"),  # similar headline, cosine 0.989
+        variant(first, 80, plant, "third"),  # outside 48 hours
+    ]
+    assert cosine(vector(0.2), vector(0.25)) > 0.995  # raw cosine alone would merge these
+    stories = cluster(articles, Fixed(encoder, threshold, slopes))
+    counts = [(s.article.headline, s.syndication_count) for s in stories]
+    merged = [(beat, 2)] if threshold else [(beat, 1), (update, 1)]
+    assert counts == [(plant, 2), (officer, 1), *merged, (third, 1), (second, 1), (plant, 1)]
+
+
+def test_dedup_source_criterion(data):
+    db, encoder, r = data
+    first = db.articles[r.company][0]
+    base = "Acme Corp names new chief financial officer"
+    tagged = base + " - Wire"  # normalized similarity 0.945
+
+    def story(article):
+        return cluster([article], Fixed(encoder, None, {base: 0, tagged: 0}))[0]
+
+    original = story(variant(first, 1, base, "wire"))
+    assert duplicate(story(variant(first, 2, tagged, "other")), original, None)
+    assert not duplicate(story(variant(first, 2, tagged, "wire")), original, None)
