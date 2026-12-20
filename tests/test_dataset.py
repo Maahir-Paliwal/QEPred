@@ -42,3 +42,84 @@ def test_split_and_purge(tmp_path):
     )
     with pytest.raises(ValueError, match="universe"):
         build(db, encoder, config)
+
+
+def test_features_invariant_to_outcome_and_future_records(tmp_path):
+    from qepred.dataset import observation
+    from qepred.financials import Policy
+    from qepred.market import completed
+
+    generate(tmp_path)
+    db = Archive(tmp_path)
+    encoder = Encoder(tmp_path, sqlite3.connect(":memory:"))
+    event = list(db.events.values())[-1]
+    before = observation(db, event, encoder, Policy())
+    future = before.at + timedelta(microseconds=1)
+    estimate = db.consensus[event.key][0]
+    db.consensus[event.key].append(
+        estimate.model_copy(update={"eps": 999, "effective_timestamp": future})
+    )
+    day = completed(before.at, 1)[0]
+    for symbol in (event.company, db.info.benchmark):
+        prices = db.prices[symbol, day]
+        prices.append(prices[0].model_copy(update={"close": 999, "effective_timestamp": future}))
+    articles = db.articles[event.company]
+    articles.append(
+        articles[-1].model_copy(
+            update={
+                "source_id": "late",
+                "published": future,
+                "effective_timestamp": future,
+                "headline": "The results",
+            }
+        )
+    )
+    changed = event.model_copy(update={"eps": 999, "revenue": 123456})
+    db.events[event.key] = changed
+    after = observation(db, changed, encoder, Policy())
+    assert before.y != after.y
+    assert before.groups == after.groups
+    assert before.news == after.news
+    assert before.evidence == after.evidence
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("timestamp", "missing earnings"),
+        ("consensus", "missing cutoff consensus"),
+        ("actual", "missing actual"),
+        ("stale", "stale consensus"),
+        ("history", "missing financials"),
+        ("news", "retrieval failed"),
+        ("encoder", "encoder unavailable"),
+    ],
+)
+def test_primary_exclusions(tmp_path, failure, reason):
+    generate(tmp_path, quarters=12)
+    db = Archive(tmp_path)
+    encoder = Encoder(tmp_path, sqlite3.connect(":memory:"))
+    event = list(db.events.values())[8]
+    if failure == "timestamp":
+        db.events[event.key] = event.model_copy(update={"earnings_timestamp": None})
+    elif failure == "actual":
+        db.events[event.key] = event.model_copy(update={"eps": None})
+    elif failure == "consensus":
+        db.consensus[event.key] = []
+    elif failure == "stale":
+        c = db.consensus[event.key][0]
+        db.consensus[event.key] = [
+            c.model_copy(update={"effective_timestamp": c.effective_timestamp - timedelta(days=8)})
+        ]
+    elif failure == "history":
+        db.financials[event.company, event.key[1] - 2] = []
+    elif failure == "encoder":
+        encoder.info = encoder.info.model_copy(update={"available_at": event.effective_timestamp})
+    else:
+        checks = db.retrievals[event.company]
+        checks[7] = checks[7].model_copy(update={"error": "timeout"})
+    data = build(db, encoder, design())
+    assert any(
+        row["source_id"] == event.source_id and reason in row["reason"] for row in data.exclusions
+    )
+    assert all(row.event.key != event.key for split in data.rows.values() for row in split)
