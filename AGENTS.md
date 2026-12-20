@@ -33,6 +33,15 @@
 - Use `financial-data-contracts` for source semantics and joins, `leakage-tester` for time-sensitive pipeline changes, and `reproducible-experiment-runner` when running experiments.
 - Apply `backtest-skeptic` only when trading or profitability is in scope; V0 forecasting success does not require trading results.
 
+# Python Tooling
+
+- Use uv and the Python version in `.python-version`; run `uv sync --locked` to set up the environment.
+- Manage dependencies in `pyproject.toml` with uv and commit `uv.lock`; verify with `uv lock --check`.
+- After Python changes, run `uv run --locked ruff check .` and `uv run --locked ruff format --check .`.
+- Put implementation in `src/qepred/` and offline tests in `tests/`. Once present, run `uv run --locked mypy src/qepred` and `uv run --locked pytest`, respectively.
+- Until source/tests exist, report those checks as unavailable; do not add placeholder code or suppress pytest's no-tests exit code.
+- Keep small non-sensitive fixtures in `tests/fixtures/`; local datasets belong in `data/` and generated experiment artifacts in `artifacts/`.
+
 # Commit Cadence
 
 Make one commit per focused section of work.
