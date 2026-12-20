@@ -56,8 +56,16 @@ class Client:
         self.requests = 0
         cache.mkdir(parents=True, exist_ok=True)
 
+    def path(self, url: str) -> Path:
+        return self.cache / f"{sha256(url.encode()).hexdigest()}.gz"
+
+    def retrieved(self, url: str) -> datetime:
+        """When the cached copy was downloaded."""
+        head = gzip.decompress(self.path(url).read_bytes()).split(b"\n", 1)[0]
+        return datetime.fromisoformat(json.loads(head)["retrieved"])
+
     def read(self, url: str) -> tuple[str, bytes]:
-        path = self.cache / f"{sha256(url.encode()).hexdigest()}.gz"
+        path = self.path(url)
         if path.exists():
             head, body = gzip.decompress(path.read_bytes()).split(b"\n", 1)
             return json.loads(head)["final_url"], body

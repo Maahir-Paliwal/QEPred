@@ -3,14 +3,14 @@
 import json
 from argparse import ArgumentParser
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 
 from pydantic import Field, TypeAdapter
 
-from .contracts import Record
+from .contracts import Record, Timestamp
 from .timing import ET, calendar, session_close
 from .wayback import Capture, Client, Stopped
 from .yahoo import PageError, parse, upcoming
@@ -22,18 +22,46 @@ class Issuer(Record):
     company: str
     ticker: str
     cik: int = Field(gt=0)
+    newswire_titles: list[str] = []  # names that start the company's release titles
+    newswire_authors: list[str] = []  # issuers accepted as the company
+
+
+class Filing(Record):
+    accession: str
+    form: str
+    accepted: Timestamp
+    items: list[str]
+
+
+def filings(client: Client, cik: int) -> list[tuple[str, Filing]]:
+    """Every listed filing with the URL of the index that listed it."""
+    url = f"{SEC}/CIK{cik:010d}.json"
+    listed = json.loads(client.read(url)[1])["filings"]
+    tables: list[tuple[str, dict[str, Any]]] = [(url, listed["recent"])]
+    for f in listed["files"]:
+        url = f"{SEC}/{f['name']}"
+        tables.append((url, json.loads(client.read(url)[1])))
+    return [
+        (
+            url,
+            Filing(
+                accession=accession,
+                form=form,
+                accepted=datetime.fromisoformat(at),
+                items=[i for i in items.split(",") if i],
+            ),
+        )
+        for url, t in tables
+        for accession, form, at, items in zip(
+            t["accessionNumber"], t["form"], t["acceptanceDateTime"], t["items"], strict=True
+        )
+    ]
 
 
 def releases(client: Client, cik: int) -> list[datetime]:
     """First 8-K item 2.02 acceptance per quarter. It can trail the actual press release."""
-    filings = json.loads(client.read(f"{SEC}/CIK{cik:010d}.json")[1])["filings"]
-    tables: list[dict[str, Any]] = [filings["recent"]]
-    tables += [json.loads(client.read(f"{SEC}/{f['name']}")[1]) for f in filings["files"]]
     accepted = sorted(
-        datetime.fromisoformat(at).astimezone(UTC)
-        for t in tables
-        for at, form, items in zip(t["acceptanceDateTime"], t["form"], t["items"], strict=True)
-        if form == "8-K" and "2.02" in items.split(",")
+        f.accepted for _, f in filings(client, cik) if f.form == "8-K" and "2.02" in f.items
     )
     first: list[datetime] = []
     for at in accepted:
