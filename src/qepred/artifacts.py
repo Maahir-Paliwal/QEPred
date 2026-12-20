@@ -71,6 +71,7 @@ def manifest(db: Archive, encoder: Encoder, config: Design, command: str, final:
         universe=[c.model_dump(mode="json") for c in db.companies.values()],
         encoder=encoder.info.model_dump(mode="json"),
         encoder_files=encoder.versions,
+        text_models_training_data_end=encoder.info.training_data_end.isoformat(),
         cache_key=encoder.identity,
         feature_schema="v0.1",
         label_schema="v0.1",

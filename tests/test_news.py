@@ -8,7 +8,7 @@ from qepred.encoding import Encoder, article_text
 from qepred.financials import Evidence
 from qepred.news import articles_as_of, news_features, window
 from qepred.timing import Excluded
-from tests.fixtures.synthetic import generate
+from tests.fixtures.synthetic import encoder_info, generate
 
 
 @pytest.fixture
@@ -93,7 +93,7 @@ def test_local_onnx_and_cache(data, tmp_path, monkeypatch):
         tokenizer.pre_tokenizer = tokens.pre_tokenizers.Whitespace()
         tokenizer.save(str(folder / "tokenizer.json"))
         copyfile(Path(__file__).parent / "fixtures" / "constant.onnx", folder / "model.onnx")
-    info = dict(model_version="constant", available_at="2010-01-01T00:00Z", dimensions=3)
+    info = encoder_info(3, "2010-01-01T00:00Z")
     (root / "encoder.json").write_text(json.dumps(info))
     encoder = Encoder(root, existing.db)
     article = db.articles[r.company][0]

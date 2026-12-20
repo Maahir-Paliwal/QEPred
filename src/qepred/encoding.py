@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from datetime import datetime
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
@@ -33,12 +34,46 @@ class Embedding(Record):
     sentiment: float = Field(ge=-1, le=1)
 
 
+class ModelInfo(Record):
+    """One frozen model. Only `training_data_end` gates events; release is provenance."""
+
+    model: str
+    revision: str
+    license: str
+    training_data_end: Timestamp  # last instant of text the model was trained on
+    released_at: Timestamp | None  # recorded for provenance, never used as availability
+
+
+RETIRED = {"model_version", "available_at"}
+
+
 class EncoderInfo(Record):
-    model_version: str
-    available_at: Timestamp
+    embedding: ModelInfo
+    sentiment: ModelInfo
     dimensions: int = Field(gt=0)
     positive_index: int = Field(ge=0, default=0)
     negative_index: int = Field(ge=0, default=1)
+    # Cosine at or above which embeddings corroborate a duplicate. None disables the
+    # embedding criterion. Calibrate on training-period pairs only (docs/archive.md).
+    duplicate_threshold: float | None = Field(default=None, ge=-1, le=1)
+
+    @property
+    def training_data_end(self) -> datetime:
+        """Events are eligible only when every model's training text ends before the cutoff."""
+        return max(self.embedding.training_data_end, self.sentiment.training_data_end)
+
+
+def read_info(raw: bytes) -> EncoderInfo:
+    """Strictly parse encoder.json, naming the replacement fields for retired metadata."""
+    data = json.loads(raw)
+    if isinstance(data, dict) and RETIRED & data.keys():
+        raise ValueError(
+            "encoder.json uses the retired fields model_version/available_at. "
+            "available_at was a release date and is not accepted as a training-data end. "
+            "Supply 'embedding' and 'sentiment' objects with model, revision, license, "
+            "training_data_end and released_at (see docs/archive.md)"
+        )
+    return EncoderInfo.model_validate_json(raw)
 
 
 class Network:
@@ -67,7 +102,7 @@ class Encoder:
     """The cache identity covers weights, tokenizer, pooling, text and sentiment."""
 
     def __init__(self, path: Path, connection: sqlite3.Connection):
-        self.info = EncoderInfo.model_validate_json((path / "encoder.json").read_bytes())
+        self.info = read_info((path / "encoder.json").read_bytes())
         self.db = connection
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS article_embeddings (encoder TEXT, digest TEXT, value TEXT, PRIMARY KEY(encoder,digest))"
@@ -90,7 +125,11 @@ class Encoder:
         self.versions["preprocessing"] = "headline-newline-summary-v2-unpadded-mean256"
         if not self.precomputed:
             self.versions.update({name: version(name) for name in ("onnxruntime", "tokenizers")})
-        self.identity = text_id(json.dumps(self.versions, sort_keys=True))
+        # The duplicate threshold changes clustering, not encodings, so it is left out of
+        # the cache key. Every other metadata field, file and preprocessing step is in it.
+        identity = {k: v for k, v in self.versions.items() if k != "encoder.json"}
+        identity["metadata"] = self.info.model_dump_json(exclude={"duplicate_threshold"})
+        self.identity = text_id(json.dumps(identity, sort_keys=True))
         if self.precomputed:
             seen = set()
             with file.open("rb") as stream:

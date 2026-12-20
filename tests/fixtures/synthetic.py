@@ -7,6 +7,21 @@ from pathlib import Path
 from qepred.timing import calendar, session_close
 
 
+def model_info(name: str, end: str) -> dict[str, object]:
+    return dict(
+        model=name, revision="fixture", license="fictional", training_data_end=end, released_at=None
+    )
+
+
+def encoder_info(dimensions: int, end: str = "2015-01-01T00:00Z") -> dict[str, object]:
+    """Fictional models whose training text ends before every fixture cutoff."""
+    return dict(
+        embedding=model_info("fake-embedding", end),
+        sentiment=model_info("fake-sentiment", end),
+        dimensions=dimensions,
+    )
+
+
 def generate(folder: Path, firms: int = 1, quarters: int = 8) -> None:
     folder.mkdir(exist_ok=True, parents=True)
     tables = {
@@ -152,9 +167,7 @@ def generate(folder: Path, firms: int = 1, quarters: int = 8) -> None:
     from qepred.encoding import text_id
 
     rng = Random(27)
-    (folder / "encoder.json").write_text(
-        json.dumps(dict(model_version="fake-v1", available_at="2015-01-01T00:00Z", dimensions=64))
-    )
+    (folder / "encoder.json").write_text(json.dumps(encoder_info(64)))
     with (folder / "article_embeddings.jsonl").open("x") as stream:
         for article in tables["news_articles"]:
             print(

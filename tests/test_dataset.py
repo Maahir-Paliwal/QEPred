@@ -6,6 +6,7 @@ import pytest
 from qepred.archive import Archive
 from qepred.dataset import Design, build
 from qepred.encoding import Encoder
+from qepred.timing import Excluded
 from tests.fixtures.synthetic import generate
 
 
@@ -92,7 +93,7 @@ def test_features_invariant_to_outcome_and_future_records(tmp_path):
         ("stale", "stale consensus"),
         ("history", "missing financials"),
         ("news", "retrieval failed"),
-        ("encoder", "encoder unavailable"),
+        ("encoder", "training data does not end before cutoff"),
     ],
 )
 def test_primary_exclusions(tmp_path, failure, reason):
@@ -114,7 +115,10 @@ def test_primary_exclusions(tmp_path, failure, reason):
     elif failure == "history":
         db.financials[event.company, event.key[1] - 2] = []
     elif failure == "encoder":
-        encoder.info = encoder.info.model_copy(update={"available_at": event.effective_timestamp})
+        late = encoder.info.sentiment.model_copy(
+            update={"training_data_end": event.effective_timestamp}
+        )
+        encoder.info = encoder.info.model_copy(update={"sentiment": late})
     else:
         checks = db.retrievals[event.company]
         checks[7] = checks[7].model_copy(update={"error": "timeout"})
@@ -123,3 +127,46 @@ def test_primary_exclusions(tmp_path, failure, reason):
         row["source_id"] == event.source_id and reason in row["reason"] for row in data.exclusions
     )
     assert all(row.event.key != event.key for split in data.rows.values() for row in split)
+
+
+@pytest.mark.parametrize(
+    ("embedding", "sentiment", "released", "available"),
+    [
+        (-timedelta(seconds=1), -timedelta(days=300), None, True),
+        (-timedelta(days=300), timedelta(0), None, False),  # equal is not before
+        (timedelta(seconds=1), -timedelta(days=300), -timedelta(days=365), False),
+        (-timedelta(microseconds=1), -timedelta(microseconds=1), timedelta(days=365), True),
+    ],
+)
+def test_text_model_gate(tmp_path, embedding, sentiment, released, available):
+    """The latest training-data end of both models gates; release dates never do."""
+    from qepred.dataset import observation
+    from qepred.financials import Policy
+    from qepred.timing import cutoff
+
+    generate(tmp_path)
+    db = Archive(tmp_path)
+    encoder = Encoder(tmp_path, sqlite3.connect(":memory:"))
+    event = list(db.events.values())[-1]
+    at = cutoff(event, Policy().buffer_minutes)
+    info = encoder.info
+
+    def model(current, offset):
+        return current.model_copy(
+            update={
+                "training_data_end": at + offset,
+                "released_at": None if released is None else at + released,
+            }
+        )
+
+    encoder.info = info.model_copy(
+        update={
+            "embedding": model(info.embedding, embedding),
+            "sentiment": model(info.sentiment, sentiment),
+        }
+    )
+    if available:
+        assert observation(db, event, encoder, Policy()).at == at
+    else:
+        with pytest.raises(Excluded, match="training data does not end before cutoff"):
+            observation(db, event, encoder, Policy())

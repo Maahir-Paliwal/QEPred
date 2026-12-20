@@ -86,8 +86,10 @@ def observation(db: Archive, event: Event, encoder: Encoder, policy: Policy) -> 
     evidence = Evidence(at)
     company = db.companies[event.company]
     evidence.add("company", company)
-    if encoder.info.available_at > at:
-        raise Excluded("encoder unavailable at cutoff")
+    # Owner rule: models are available once their training text ends before the cutoff.
+    # Release dates are provenance only. Gate on the latest end across both models.
+    if encoder.info.training_data_end >= at:
+        raise Excluded("text model training data does not end before cutoff")
     c = estimate(db, event, at, policy)
     evidence.add("consensus", c)
     y = labels(event, c)
