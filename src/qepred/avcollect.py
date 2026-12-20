@@ -16,7 +16,7 @@ from pydantic import TypeAdapter
 
 from . import wayback
 from .alphavantage import FIELDS, Budget, Client, Response, Stopped, SymbolError, api_key
-from .collect import Issuer, filings
+from .collect import Issuer, filings, item_202
 from .estimates import consensus, estimates, period, release, reports
 from .secfacts import Period, company_facts, periods
 
@@ -62,9 +62,7 @@ def fetch(
 
 def sec_context(sec: wayback.Client, cik: int) -> tuple[list[datetime], list[Period]]:
     """Every original 8-K item 2.02 acceptance, and fiscal quarters from company facts."""
-    accepted = sorted(
-        f.accepted for _, f in filings(sec, cik) if f.form == "8-K" and "2.02" in f.items
-    )
+    accepted = [f.accepted for f in item_202([f for _, f in filings(sec, cik)])]
     return accepted, periods(company_facts(sec, cik))
 
 
