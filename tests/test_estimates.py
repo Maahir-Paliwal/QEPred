@@ -1,0 +1,255 @@
+import json
+from datetime import UTC, date, datetime
+
+import pytest
+
+from qepred.alphavantage import Response
+from qepred.avcollect import normalize
+from qepred.collect import Issuer
+from qepred.contracts import Consensus
+from qepred.estimates import (
+    Reported,
+    estimates,
+    period,
+    prediction_cutoff,
+    release,
+    reports,
+)
+from qepred.secfacts import Period, periods
+
+RETRIEVED = datetime(2026, 12, 20, 20, tzinfo=UTC)
+
+
+def fact(start, end, val, accn, fy, fp, form, filed):
+    return dict(start=start, end=end, val=val, accn=accn, fy=fy, fp=fp, form=form, filed=filed)
+
+
+# A retailer whose quarters end on Sundays near the month end (fiscal year ends ~1 Feb).
+FACTS = {
+    "facts": {
+        "us-gaap": {
+            "EarningsPerShareDiluted": {
+                "units": {
+                    "USD/shares": [
+                        fact(
+                            "2025-02-03", "2025-05-04", 3.0, "q1", 2025, "Q1", "10-Q", "2025-05-30"
+                        ),
+                        fact(
+                            "2025-05-05", "2025-08-03", 4.0, "q2", 2025, "Q2", "10-Q", "2025-08-29"
+                        ),
+                        fact(
+                            "2025-02-03", "2025-08-03", 7.0, "q2", 2025, "Q2", "10-Q", "2025-08-29"
+                        ),
+                        fact(
+                            "2025-08-04", "2025-11-02", 3.5, "q3", 2025, "Q3", "10-Q", "2025-11-26"
+                        ),
+                        # prior-year comparative inside the Q3 filing must be ignored
+                        fact(
+                            "2024-07-29", "2024-10-27", 9.9, "q3", 2025, "Q3", "10-Q", "2025-11-26"
+                        ),
+                        fact(
+                            "2025-02-03", "2026-02-01", 13.0, "k", 2025, "FY", "10-K", "2026-03-20"
+                        ),
+                        fact(
+                            "2025-02-03",
+                            "2025-11-02",
+                            3.5,
+                            "q3a",
+                            2025,
+                            "Q3",
+                            "10-Q/A",
+                            "2026-01-05",
+                        ),
+                    ]
+                }
+            }
+        }
+    }
+}
+
+
+def test_periods_use_current_quarters_and_derive_q4():
+    found = periods(FACTS)
+    assert [(p.fiscal_year, p.fiscal_quarter, p.start, p.end) for p in found] == [
+        (2025, 1, date(2025, 2, 3), date(2025, 5, 4)),
+        (2025, 2, date(2025, 5, 5), date(2025, 8, 3)),
+        (2025, 3, date(2025, 8, 4), date(2025, 11, 2)),
+        (2025, 4, date(2025, 11, 3), date(2026, 2, 1)),
+    ]
+    assert [p.eps_diluted for p in found] == [3.0, 4.0, 3.5, None]  # no standalone Q4 fact
+
+
+def test_month_end_labels_map_to_fiscal_quarters():
+    known = periods(FACTS)
+    assert period(date(2025, 4, 30), known)[0] == known[0]
+    assert period(date(2026, 1, 31), known)[0] == known[3]
+    assert period(date(2026, 4, 30), known) == (None, "period_unmapped")
+    twins = [known[0], known[0].model_copy(update={"end": date(2025, 5, 1)})]
+    assert period(date(2025, 4, 30), twins) == (None, "period_ambiguous")
+
+
+ROW = {
+    "date": "2025-04-30",
+    "horizon": "fiscal quarter",
+    "eps_estimate_average": "3.6121",
+    "eps_estimate_analyst_count": "20.0000",
+    "eps_estimate_average_7_days_ago": "0.0000",
+    "eps_estimate_average_30_days_ago": "3.70",
+    "eps_estimate_average_60_days_ago": None,
+    "revenue_estimate_average": "43043458950.00",
+    "revenue_estimate_analyst_count": "16.00",
+}
+
+
+def test_estimate_values_nulls_and_zeros():
+    rows = estimates(
+        {
+            "estimates": [
+                ROW,
+                ROW
+                | {
+                    "date": "2025-07-31",
+                    "eps_estimate_average": "0",
+                    "eps_estimate_analyst_count": "0",
+                },
+                ROW | {"date": "2025-10-31", "revenue_estimate_average": "0.00"},
+                ROW
+                | {
+                    "date": "2026-01-31",
+                    "eps_estimate_average": "None",
+                    "revenue_estimate_analyst_count": "1.5",
+                },
+                ROW | {"horizon": "fiscal year"},
+            ]
+        }
+    )
+    assert len(rows) == 4
+    first = rows[0]
+    assert (first.eps, first.revenue, first.analyst_count_eps, first.analyst_count_revenue) == (
+        3.6121,
+        43043458950.0,
+        20,
+        16,
+    )
+    assert first.eps_days_ago == {"7": None, "30": 3.70, "60": None, "90": None}
+    assert first.flags == ["zero_eps_7_days_ago"]
+    assert rows[1].eps is None and "zero_eps_without_analysts" in rows[1].flags
+    assert "zero_analysts" in rows[1].flags
+    assert rows[2].revenue is None and "nonpositive_revenue" in rows[2].flags
+    assert rows[3].eps is None and "missing_eps" in rows[3].flags
+    assert rows[3].analyst_count_revenue is None and "invalid_revenue_count" in rows[3].flags
+
+
+def test_duplicate_labels_are_flagged_not_dropped():
+    rows = estimates({"estimates": [ROW, ROW]})
+    assert len(rows) == 2 and all("duplicate_label" in r.flags for r in rows)
+    reported = reports(
+        {
+            "quarterlyEarnings": [
+                {"fiscalDateEnding": "2025-04-30", "reportedDate": "", "reportedEPS": "None"}
+            ]
+        }
+    )
+    assert reported[0].reported_eps is None and reported[0].reported_date is None
+    assert {"missing_reported_eps", "missing_reported_date"} <= set(reported[0].flags)
+
+
+def rep(day: str, when: str | None) -> Reported:
+    return Reported(
+        label_end=date(2025, 4, 30),
+        reported_date=date.fromisoformat(day),
+        report_time=when,
+        reported_eps=3.0,
+        estimated_eps=3.0,
+        flags=[],
+    )
+
+
+def at(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+def test_release_agreement_and_cutoffs():
+    # Tuesday 2025-05-20; BMO filing 06:05 ET, AMC filing 16:05 ET (EDT = UTC-4)
+    bmo = release(rep("2025-05-20", "pre-market"), [at("2025-05-20T10:05:00+00:00")])
+    assert (bmo.agreement, bmo.timing) == ("agree", "BMO")
+    assert bmo.earnings_timestamp == at("2025-05-20T10:05:00+00:00")
+    assert bmo.cutoff == at("2025-05-19T19:55:00+00:00")  # previous close less 5 minutes
+    amc = release(rep("2025-05-20", "post-market"), [at("2025-05-20T20:05:00+00:00")])
+    assert (amc.agreement, amc.cutoff) == ("agree", at("2025-05-20T19:55:00+00:00"))
+
+
+def test_conflicts_use_the_earlier_cutoff_and_drop_timing():
+    late = release(rep("2025-05-20", "post-market"), [at("2025-05-20T14:00:00+00:00")])
+    assert (late.agreement, late.timing, late.earnings_timestamp) == ("time_mismatch", None, None)
+    assert late.cutoff == at("2025-05-19T19:55:00+00:00") and "timing_conflict" in late.flags
+    next_day = release(rep("2025-05-20", "post-market"), [at("2025-05-21T10:00:00+00:00")])
+    assert next_day.agreement == "date_mismatch"
+    assert next_day.cutoff == at("2025-05-19T19:55:00+00:00")
+
+
+def test_unverified_and_preliminary_releases_are_flagged():
+    none = release(rep("2025-05-20", None), [])
+    assert none.agreement == "no_8k" and none.earnings_timestamp is None
+    assert {"unknown_report_time", "release_unverified"} <= set(none.flags)
+    assert none.cutoff == at("2025-05-19T19:55:00+00:00")  # BMO rule when timing is unknown
+    early = release(
+        rep("2025-05-20", "pre-market"),
+        [at("2025-05-08T10:00:00+00:00"), at("2025-05-20T10:05:00+00:00")],
+    )
+    assert early.agreement == "agree" and "earlier_item_202_filing" in early.flags
+
+
+def test_cutoff_respects_holidays_and_early_closes():
+    # Friday 2025-07-04 is a holiday; 2025-07-03 closes at 13:00 ET
+    assert prediction_cutoff(date(2025, 7, 7), "BMO", 5) == at("2025-07-03T16:55:00+00:00")
+    assert prediction_cutoff(date(2025, 7, 3), "AMC", 5) == at("2025-07-03T16:55:00+00:00")
+
+
+def response(function: str, body: dict) -> Response:
+    return Response(function, "HD", RETRIEVED, body)
+
+
+def test_normalize_builds_contract_valid_consensus():
+    issuer = Issuer(company="cik-354950", ticker="HD", cik=354950)
+    est = response(
+        "EARNINGS_ESTIMATES",
+        {"symbol": "HD", "estimates": [ROW, ROW | {"date": "2026-04-30"}]},
+    )
+    earn = response(
+        "EARNINGS",
+        {
+            "symbol": "HD",
+            "quarterlyEarnings": [
+                {
+                    "fiscalDateEnding": "2025-04-30",
+                    "reportedDate": "2025-05-20",
+                    "reportedEPS": "3.56",
+                    "estimatedEPS": "3.60",
+                    "surprise": "-0.04",
+                    "reportTime": "pre-market",
+                }
+            ],
+        },
+    )
+    known: list[Period] = periods(FACTS)
+    est_rows, rep_rows, snaps = normalize(
+        issuer, est, earn, [at("2025-05-20T10:05:00+00:00")], known, 5
+    )
+    assert len(est_rows) == 2 and len(rep_rows) == 1 and len(snaps) == 1
+    future = est_rows[1]
+    assert {"unreported", "period_unmapped"} <= set(future["flags"]) and future["undated"]
+    assert "eps_differs_from_earnings_endpoint" in est_rows[0]["flags"]
+    c = Consensus.model_validate_json(json.dumps(snaps[0]))  # as the archive reads it
+    assert (c.fiscal_year, c.fiscal_quarter, c.period_end) == (2025, 1, date(2025, 5, 4))
+    assert c.effective_timestamp == at("2025-05-19T19:55:00+00:00")
+    assert c.retrieval_timestamp == RETRIEVED
+    assert c.basis.eps_basis == "adjusted" and c.basis.split_basis == "alphavantage-2026-12-20"
+    r = rep_rows[0]
+    assert r["sec_eps_diluted_gaap"] == 3.0 and r["eps_equals_gaap"] is False
+    assert r["timing"] == "BMO" and r["agreement"] == "agree"
+
+
+def test_unparseable_numbers_raise():
+    with pytest.raises(ValueError):
+        estimates({"estimates": [ROW | {"eps_estimate_average": "n/a"}]})
