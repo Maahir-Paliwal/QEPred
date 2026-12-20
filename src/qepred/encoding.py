@@ -1,0 +1,143 @@
+"""Frozen text inference or immutable externally encoded text, with persistent cache."""
+
+import hashlib
+import json
+import sqlite3
+from importlib import import_module
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from pydantic import Field
+
+from .contracts import Article, Record, Timestamp
+
+
+def checksum(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def article_text(article: Article) -> str:
+    return article.headline + ("\n" + article.summary if article.summary else "")
+
+
+def text_id(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+class Embedding(Record):
+    text_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    vector: list[float] = Field(min_length=1)
+    sentiment: float = Field(ge=-1, le=1)
+
+
+class EncoderInfo(Record):
+    model_version: str
+    available_at: Timestamp
+    dimensions: int = Field(gt=0)
+    positive_index: int = Field(ge=0, default=0)
+    negative_index: int = Field(ge=0, default=1)
+
+
+class Network:
+    def __init__(self, path: Path):
+        self.tokenizer = import_module("tokenizers").Tokenizer.from_file(
+            str(path / "tokenizer.json")
+        )
+        self.tokenizer.enable_truncation(max_length=256)
+        self.model = import_module("onnxruntime").InferenceSession(
+            str(path / "model.onnx"), providers=["CPUExecutionProvider"]
+        )
+
+    def predict(self, text: str) -> np.ndarray[Any, np.dtype[np.float64]]:
+        tokens = self.tokenizer.encode(text)
+        inputs = {
+            "input_ids": [tokens.ids],
+            "attention_mask": [tokens.attention_mask],
+            "token_type_ids": [tokens.type_ids],
+        }
+        feed = {i.name: np.asarray(inputs[i.name], dtype=np.int64) for i in self.model.get_inputs()}
+        return np.asarray(self.model.run(None, feed)[0][0], dtype=np.float64)
+
+
+class Encoder:
+    """The cache identity covers weights, tokenizer, pooling, text and sentiment."""
+
+    def __init__(self, path: Path, connection: sqlite3.Connection):
+        self.info = EncoderInfo.model_validate_json((path / "encoder.json").read_bytes())
+        self.db = connection
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS article_embeddings (encoder TEXT, digest TEXT, value TEXT, PRIMARY KEY(encoder,digest))"
+        )
+        file = path / "article_embeddings.jsonl"
+        self.precomputed = file.exists()
+        files = (
+            [path / "encoder.json", file]
+            if self.precomputed
+            else [
+                path / "encoder.json",
+                *(
+                    path / m / f
+                    for m in ("embedding", "sentiment")
+                    for f in ("model.onnx", "tokenizer.json")
+                ),
+            ]
+        )
+        self.versions = {str(p.relative_to(path)): checksum(p) for p in files}
+        self.versions["preprocessing"] = "headline-newline-summary-v1-mean256"
+        if not self.precomputed:
+            self.versions.update({name: version(name) for name in ("onnxruntime", "tokenizers")})
+        self.identity = text_id(json.dumps(self.versions, sort_keys=True))
+        if self.precomputed:
+            seen = set()
+            with file.open("rb") as stream:
+                for line in stream:
+                    item = Embedding.model_validate_json(line)
+                    if item.text_sha256 in seen:
+                        raise ValueError("duplicate embedding")
+                    seen.add(item.text_sha256)
+                    self.save(item)
+            self.db.commit()
+        else:
+            self.embedding = Network(path / "embedding")
+            self.sentiment = Network(path / "sentiment")
+
+    def save(self, item: Embedding) -> None:
+        if len(item.vector) != self.info.dimensions or not any(item.vector):
+            raise ValueError(f"invalid vector {item.text_sha256}")
+        self.db.execute(
+            "INSERT OR REPLACE INTO article_embeddings VALUES(?,?,?)",
+            (self.identity, item.text_sha256, item.model_dump_json()),
+        )
+
+    def encode(self, article: Article) -> Embedding:
+        text = article_text(article)
+        key = text_id(text)
+        cached = self.db.execute(
+            "SELECT value FROM article_embeddings WHERE encoder=? AND digest=?",
+            (self.identity, key),
+        ).fetchone()
+        if cached:
+            return Embedding.model_validate_json(cached[0])
+        if self.precomputed:
+            raise ValueError(f"no precomputed embedding for {article.source_id}, digest {key}")
+        vector = self.embedding.predict(text)
+        if vector.ndim == 2:
+            vector = vector.mean(axis=0)
+        logits = self.sentiment.predict(text)
+        if logits.ndim != 1 or self.info.positive_index == self.info.negative_index:
+            raise ValueError("invalid sentiment output or class map")
+        probabilities = np.exp(logits - logits.max())
+        probabilities /= probabilities.sum()
+        item = Embedding(
+            text_sha256=key,
+            vector=vector.tolist(),
+            sentiment=float(
+                probabilities[self.info.positive_index] - probabilities[self.info.negative_index]
+            ),
+        )
+        self.save(item)
+        self.db.commit()
+        return item

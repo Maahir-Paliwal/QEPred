@@ -13,6 +13,12 @@ dependencies = [
     "xgboost>=3,<4",
 ]
 
+[project.optional-dependencies]
+encoder = [
+    "onnxruntime>=1.20",
+    "tokenizers>=0.21",
+]
+
 [dependency-groups]
 dev = [
     "mypy>=1.15,<3",

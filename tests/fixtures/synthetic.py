@@ -147,3 +147,29 @@ def generate(folder: Path, firms: int = 1, quarters: int = 8) -> None:
         with (folder / f"{name}.jsonl").open("x") as f:
             for row in rows:
                 print(json.dumps(row, default=lambda v: v.isoformat()), file=f)
+    from random import Random
+
+    from qepred.encoding import text_id
+
+    rng = Random(27)
+    (folder / "encoder.json").write_text(
+        json.dumps(dict(model_version="fake-v1", available_at="2015-01-01T00:00Z", dimensions=64))
+    )
+    with (folder / "article_embeddings.jsonl").open("x") as stream:
+        for article in tables["news_articles"]:
+            print(
+                json.dumps(
+                    dict(
+                        text_sha256=text_id(article["headline"]),
+                        vector=[rng.gauss() for _ in range(64)],
+                        sentiment=rng.uniform(-1, 1),
+                    )
+                ),
+                file=stream,
+            )
+
+
+if __name__ == "__main__":
+    import sys
+
+    generate(Path(sys.argv[1]), firms=6, quarters=36)
