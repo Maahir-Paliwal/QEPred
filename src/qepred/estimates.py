@@ -167,6 +167,12 @@ def prediction_cutoff(day: date, timing: Literal["AMC", "BMO"], buffer_minutes: 
     return session_close(session.date()) - timedelta(minutes=buffer_minutes)
 
 
+def matching(day: date, accepted: list[datetime]) -> datetime | None:
+    """The first item 2.02 acceptance on the provider's reported date or up to three days later."""
+    near = [a for a in accepted if 0 <= (a.astimezone(ET).date() - day).days <= MAX_FILING_LAG_DAYS]
+    return min(near) if near else None
+
+
 def release(report: Reported, accepted: list[datetime], buffer_minutes: int = 5) -> Release:
     """Provider date and time category, checked against the first 8-K item 2.02 filing after it."""
     flags: list[str] = []
@@ -189,8 +195,7 @@ def release(report: Reported, accepted: list[datetime], buffer_minutes: int = 5)
         )
     if any(report.label_end < a.astimezone(ET).date() < day for a in accepted):
         flags.append("earlier_item_202_filing")  # possibly preliminary results; review
-    near = [a for a in accepted if 0 <= (a.astimezone(ET).date() - day).days <= MAX_FILING_LAG_DAYS]
-    filed = min(near) if near else None
+    filed = matching(day, accepted)
     if filed is None:
         return Release(
             timing=timing,

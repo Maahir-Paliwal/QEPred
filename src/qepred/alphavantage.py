@@ -100,6 +100,23 @@ def api_key(env_file: Path) -> str:
     return key
 
 
+def cache_path(cache: Path, function: str, symbol: str) -> Path:
+    if function not in FIELDS or not symbol.replace(".", "").replace("-", "").isalnum():
+        raise ValueError(f"unsupported request {function} {symbol}")
+    return cache / f"{function}_{symbol}.json"
+
+
+def cached(cache: Path, function: str, symbol: str) -> Response | None:
+    """A cached answer, read without a key or budget, or None if it was never fetched."""
+    path = cache_path(cache, function, symbol)
+    if not path.exists():
+        return None
+    saved = json.loads(path.read_text())
+    if (saved["function"], saved["symbol"]) != (function, symbol):
+        raise ValueError(f"{path}: cache entry is for another request")
+    return Response(function, symbol, datetime.fromisoformat(saved["retrieved"]), saved["body"])
+
+
 class Client:
     """Serial requests with a pause. Cached answers never use the budget."""
 
@@ -119,18 +136,10 @@ class Client:
         self.requests = 0
 
     def path(self, function: str, symbol: str) -> Path:
-        if function not in FIELDS or not symbol.replace(".", "").replace("-", "").isalnum():
-            raise ValueError(f"unsupported request {function} {symbol}")
-        return self.cache / f"{function}_{symbol}.json"
+        return cache_path(self.cache, function, symbol)
 
     def cached(self, function: str, symbol: str) -> Response | None:
-        path = self.path(function, symbol)
-        if not path.exists():
-            return None
-        saved = json.loads(path.read_text())
-        if (saved["function"], saved["symbol"]) != (function, symbol):
-            raise ValueError(f"{path}: cache entry is for another request")
-        return Response(function, symbol, datetime.fromisoformat(saved["retrieved"]), saved["body"])
+        return cached(self.cache, function, symbol)
 
     def clean(self, text: str) -> str:
         return text.replace(self.key, "<key>") if self.key else text
