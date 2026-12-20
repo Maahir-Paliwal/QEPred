@@ -1,0 +1,11 @@
+{
+  "train_start": "2017-04-01T00:00:00Z",
+  "validation_start": "2022-01-01T00:00:00Z",
+  "test_start": "2023-01-01T00:00:00Z",
+  "end": "2025-01-01T00:00:00Z",
+  "prior_test_exposure": "Synthetic smoke test only",
+  "preliminary": true,
+  "rounds": 8,
+  "depths": [2, 3],
+  "seed": 42
+}
