@@ -84,6 +84,9 @@ def test_title_match_needs_whole_leading_name():
 def test_language():
     assert english("Coca-Cola Names a New Officer")
     assert not english("The Home Depot organizará la conferencia de resultados del trimestre")
+    assert not english("THE HOME DEPOT COMIENZA LA PRIMAVERA")
+    assert not english("Johnson & Johnson gibt verbindliches Angebot von Platinum Equity")
+    assert not english("Johnson & Johnson")
 
 
 def test_missing_archive_month_is_an_error():
@@ -149,7 +152,9 @@ def test_coverage_counts_windows_and_late_revisions(tmp_path):
     dates = [datetime(2019, 4, 23, 11, tzinfo=UTC), datetime(2019, 7, 23, 11, tzinfo=UTC)]
     pages = {
         f"{BASE}/coca-cola-a-1.html": html(),
-        f"{BASE}/coca-cola-b-2.html": html(changed="2021-01-01T00:00:00Z"),
+        f"{BASE}/coca-cola-b-2.html": html(
+            title="Coca-Cola Opens a Plant", changed="2021-01-01T00:00:00Z"
+        ),
         f"{BASE}/coca-cola-c-3.html": html(
             at="2019-07-23T06:00:00Z", changed="2019-07-23T06:00:00Z"
         ),
@@ -192,3 +197,14 @@ def test_release_bodies_are_not_stored(monkeypatch):
     monkeypatch.setattr(newswire, "download", lambda url: (url, page))
     assert b"full text" not in newswire.fetch(f"{BASE}/coca-cola-1.html")[1]
     assert newswire.fetch(INDEX)[1] == page
+
+
+def test_wire_copies_under_another_id_are_excluded(tmp_path):
+    pages = {
+        f"{BASE}/coca-cola-names-officer-1.html": html(),
+        f"{BASE}/coca-cola-names-officer-2.html": html(at="2019-05-02T13:00:00+01:00"),
+        f"{BASE}/coca-cola-names-officer-3.html": html(at="2019-06-20T13:00:00+01:00"),
+    }
+    articles, rejected = wire(client(tmp_path, pages), KO, pages)
+    assert sorted(a.source_id for a in articles) == ["1", "3"]
+    assert [(r.url[-6], r.reason.startswith("copy")) for r in rejected] == [("2", True)]

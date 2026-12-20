@@ -98,6 +98,7 @@ def wire(
     """Releases titled with the company's name and confirmed as issued by the company."""
     authors = {normalize(a) for a in issuer.newswire_authors}
     articles: dict[str, Article] = {}
+    sources: dict[str, str] = {}
     rejected = []
     for url in sorted({u for u in urls if titled(u, issuer.newswire_titles)}):
 
@@ -132,7 +133,31 @@ def wire(
                 summary=release.summary,
                 publisher=release.author,
             )
+            sources[key] = url
+    for key in copies(list(articles.values())):
+        rejected.append(
+            Rejected(
+                company=issuer.company,
+                url=sources[key],
+                status="excluded",
+                reason="copy of an earlier release with the same headline and issuer",
+            )
+        )
+        del articles[key]
     return list(articles.values()), rejected
+
+
+def copies(articles: list[Article], days: int = 3) -> list[str]:
+    """Releases repeating an earlier one, such as a US and a Canadian wire copy."""
+    seen: dict[tuple[str, str], datetime] = {}
+    repeated = []
+    for a in sorted(articles, key=lambda a: (a.published, a.source_id)):
+        key = normalize(a.headline), normalize(a.publisher)
+        if key in seen and a.published - seen[key] <= timedelta(days=days):
+            repeated.append(a.source_id)
+        else:
+            seen[key] = a.published
+    return repeated
 
 
 def coverage(

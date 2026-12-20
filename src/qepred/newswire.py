@@ -9,8 +9,13 @@ from .contracts import Record, Timestamp
 from .wayback import download
 
 INDEX = "https://www.prnewswire.com/sitemap-gz.xml"
-ENGLISH = set("the of and to in for with on its at from by is has will".split())
-OTHER = set("de la el que en para los las del da do em os und der die das le les des et du".split())
+ENGLISH = set(
+    "the of and to in for with on its at from by is has will a an new as are today".split()
+)
+OTHER = set(
+    "de la el que en para los las del da do em os und der die das le les des et du "
+    "von mit ein eine gibt zu im auf ist".split()
+)
 
 
 class ReleaseError(ValueError):
@@ -75,7 +80,7 @@ def normalize(author: str) -> str:
 
 def english(text: str) -> bool:
     words = re.findall(r"\w+", text.casefold())
-    return sum(w in ENGLISH for w in words) >= sum(w in OTHER for w in words)
+    return sum(w in ENGLISH for w in words) > sum(w in OTHER for w in words)
 
 
 class _Meta(HTMLParser):
