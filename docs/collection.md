@@ -220,3 +220,107 @@ Use the output only when `run.json` says `complete` and no row is `failed`.
 - One event can appear as both a release and an 8-K. Clustering may not merge them.
 - Quarter boundaries in `coverage.jsonl` use provisional 8-K times, so this is not a
   substitute for `news_retrievals.jsonl`.
+
+## Quarterly financials from SEC XBRL
+
+This collector builds `quarterly_financials` records from SEC company facts. No account or
+key is needed. It requests two JSON files per issuer, one second apart, from data.sec.gov.
+
+```sh
+uv run --locked python -m qepred.sec_financials issuers.json data/raw/sec_financials
+```
+
+The issuer list uses the same fields as the consensus collector. Responses are cached in
+`data/raw/sec`. `--since` (default 2014-01-01) drops quarters that ended earlier;
+`run.json` records the value.
+
+| Output | Content |
+| --- | --- |
+| `quarterly_financials.jsonl` | One `Financial` record per quarter: the original vintage |
+| `restated_financials.jsonl` | Later vintages that changed a value, each a `Financial` record |
+| `provenance.jsonl` | Per record: filing, form, acceptance time, concept per field, derivations, missing reasons |
+| `audit.jsonl` | Exclusions, missing fields, derivations, flags, restatements and detected splits |
+| `run.json` | Status, failures and per-company coverage, concepts, switches and splits |
+
+Use the output only when `run.json` says `complete` and `failed` is empty.
+
+### Fields and concepts
+
+Each field takes the first concept in this list that a filing reports or implies for the
+quarter. Values must be in the expected unit. Other units are audited and not used.
+
+| Field | Concepts, in priority order | Unit |
+| --- | --- | --- |
+| `revenue` | `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax`, `SalesRevenueNet`, `RevenueFromContractWithCustomerIncludingAssessedTax`, `SalesRevenueGoodsNet` | USD |
+| `eps` | `EarningsPerShareDiluted`, `EarningsPerShareBasicAndDiluted` | USD/shares |
+| `net_income` | `NetIncomeLoss`, `NetIncomeLossAvailableToCommonStockholdersBasic`, `ProfitLoss` | USD |
+| `gross_profit` | `GrossProfit` | USD |
+| `operating_income` | `OperatingIncomeLoss` | USD |
+| `diluted_shares` | `WeightedAverageNumberOfDilutedSharesOutstanding` | shares |
+
+`ProfitLoss` includes noncontrolling interests. It is used only when neither alternative is
+tagged; `provenance.jsonl` names the concept behind every value. Only 10-K, 10-Q and 8-K
+filings count, with their amendments. Proxy pay-versus-performance tables are excluded.
+
+### Periods and fiscal labels
+
+Quarter boundaries and labels follow `secfacts.periods`, so these records join to the Alpha
+Vantage output. The 10-Q that first reported a quarter supplies its fiscal year and quarter.
+Q4 runs from the day after Q3 to the 10-K year end. A quarter that `secfacts.periods` lacks
+is labelled by the year-end rule and flagged: a fiscal year ending January to May belongs to
+the prior calendar year. On the pilot the rule and the filings agreed on all 459 quarters.
+
+### Standalone quarters
+
+- A reported three-month value is used as is.
+- Otherwise, for revenue, income and gross profit, the quarter is the filing's year-to-date
+  total less the previous year-to-date total under the same concept. Usually this is Q4,
+  the 10-K year less the Q3 nine months. The audit records each derivation.
+- The subtraction is refused when only one total was revised from its first vintage, when
+  the 10-K restated the prior year but the 10-Q did not, or when it gives negative revenue.
+- If earlier standalone quarters do not add up to the subtracted total, the year had a
+  restatement. The derivation stands, since the totals share the newer basis. It is flagged.
+- EPS and diluted shares are not additive. They are never derived. Since the SEC dropped
+  quarterly data from 10-Ks in 2021, most Q4 EPS and all Q4 shares are missing.
+
+### Vintages and availability
+
+- Each filing that reports a quarter updates what was known about it. A new vintage is
+  written whenever a value changes. The first is the original; it is never overwritten.
+- `effective_timestamp` is the EDGAR acceptance time of the vintage's filing, joined on
+  accession number from the submissions index. Filings accepted after 17:30 ET, or on a
+  non-trading day, count from 06:00 ET on the next trading day. If an accession is
+  missing from the index, its filing date bounds the time and a flag is raised.
+- `retrieval_timestamp` is when the company facts file was downloaded.
+- `source_id` is `CIK##########:start:end` for every vintage of a quarter.
+- A filing that gives two values for one concept and period is unusable for that value.
+- Diluted shares that disagree with net income / EPS by a factor of 300 or more are
+  treated as a scale error and dropped. KO tagged shares in millions in four 10-Qs.
+
+### Splits
+
+The original vintage keeps per-share values as filed. Splits are detected where a later
+filing restates a period's diluted shares by a plausible ratio, up to 50.
+The first filing on the new basis starts a new epoch.
+`split_basis` is `<company>:as-filed:x<factor>`, the shares per share of the company's
+earliest XBRL filings, for example `cik-320193:as-filed:x28` after Apple's 2014 and 2020
+splits. EPS or shares from an older epoch are never carried into a newer vintage.
+
+Records with different `split_basis` values are not comparable. The pipeline rejects a
+basis mismatch. To align them, a consumer must convert EPS and shares by the ratios in
+`run.json`, label the result with the target basis, and make it effective no earlier than
+the first new-basis filing. The collector does not do this.
+
+### Limits
+
+- On the pilot, 2016 to 2026, every issuer has revenue for every quarter, except IBM 2021
+  Q4. The Kyndryl spin-off left IBM's annual and nine-month totals on different bases.
+- Q4 EPS is missing for 5 to 10 of 42 to 44 quarters per company. KO and IBM tag no
+  three-month Q4 EPS at all. Every four-quarter window contains a Q4, so only 129 of 352
+  events since 2017 have four quarters of as-filed EPS. `financials.fundamentals` requires
+  them.
+- Gross profit is absent for SBUX and LLY and covers 5 quarters for CAT and NFLX.
+  Operating income is absent for JNJ, LLY and IBM. The specification allows these margins
+  to be dropped.
+- The first filing on a new split basis can follow the earnings release by hours, and
+  the release itself is not XBRL. Split epochs mark filings, not the split's effective date.
