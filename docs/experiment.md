@@ -6,6 +6,19 @@ error. The alternative is a reduction on later, unseen releases. The early-news
 comparison asks the same question conditional on later windows. Both targets use
 the same event cohort. Ties are retained and count as non-beats.
 
+## News scope: company disclosures
+
+The [specification](../specs/v0_spec.md) asks whether *news* improves forecasts. The
+free sources collected so far contain only what companies published themselves, so on
+2026-12-20 the project owner approved studying company disclosures for now.
+
+- The question becomes whether company disclosures help predict surprises. Do not report
+  a result, positive or null, as evidence about independent news coverage.
+- Companies choose what to announce and which wire to use, so counts reflect company
+  practice as well as events. Compare companies with care.
+- 8-K records carry item titles only. The spec defers 8-K text embeddings to V1.
+- Keep `preliminary: true`. Independent news can restore the original question later.
+
 ## Design file
 
 The runner accepts a JSON object like [the fixture design](../tests/fixtures/demo.json).
