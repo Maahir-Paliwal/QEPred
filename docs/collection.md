@@ -13,13 +13,16 @@ uv run --locked python -m qepred.collect data/raw/pilot.json data/raw/consensus.
 The first argument is a JSON list such as
 `[{"company":"cik-21344","ticker":"KO","cik":21344}]`. Responses are cached in
 `data/raw/web`, so rerunning the command resumes a run that stopped early. The
-output covers only the issuers completed so far.
+output covers only the issuers completed so far. Release dates also use cached Alpha
+Vantage `EARNINGS` answers from `--av-cache` (default `data/raw/alphavantage/cache`);
+nothing is requested from Alpha Vantage.
 
 ### Selection rules
 
-- Releases come from SEC 8-K item 2.02 acceptance times, the first in any 45 days.
-  A filing can trail the press release, and a preliminary announcement can precede
-  the full one. Treat these times as provisional, not as `earnings_timestamp`.
+- Releases follow the [release date rules](#release-dates). Each row carries the
+  `release_*` columns described there. Drop or review rows with
+  `release_provisional: true` or a `release_flags` entry. Even a confirmed time is an
+  8-K acceptance, which can trail the press release, so it is not `earnings_timestamp`.
 - A capture must precede the close before the filing date, less five minutes, and be at
   most `--max-age-days` old (default 7). This is stricter than the V0 cutoff for
   after-close releases. Pages that already show the quarter's result are rejected.
@@ -120,7 +123,8 @@ average is not zero.
   retrieval time is the only verified availability.
 - **Release timing.** `reportTime` gives the category: `pre-market` is BMO and
   `post-market` is AMC. It is checked against the first original 8-K item 2.02 accepted
-  on the reported date or up to three days later. When the filing is on the same day
+  on the reported date or up to three days later (`estimates.matching`, the rule the
+  [release dates](#release-dates) also use). When the filing is on the same day
   and on the stated side of the session, `earnings_timestamp` is its acceptance time
   and the cutoff follows that category. When they disagree, `timing` and
   `earnings_timestamp` are null and the cutoff is the close before the earlier date,
@@ -172,6 +176,46 @@ since release, and that vintage cannot be checked. Mark these rows preliminary t
 - The SEC period mapping covers years with XBRL company facts, from about 2009.
 - Check the provider's terms before wider use.
 
+## Release dates
+
+The consensus and disclosure collectors share one function, `collect.releases`, for
+the times of a company's earnings releases. It reads original 8-K filings with item
+2.02 from the SEC filing list and the cached Alpha Vantage `EARNINGS` answer for the
+ticker. It never requests Alpha Vantage. Companies often file item 2.02 for guidance,
+recasts and preliminary results, so taking the first such filing in each quarter skips
+real releases and adds false ones. For example, Lilly's December guidance and Apple's
+January 2019 revenue warning were taken as releases before this rule.
+
+| `rule` | When | Provisional |
+| --- | --- | --- |
+| `alphavantage_date` | Each quarter Alpha Vantage lists takes the first item 2.02 filing accepted on its `reportedDate` or up to three days later, in New York time | no |
+| `first_after_quarter_end` | A listed quarter with no `reportedDate` takes its first unused item 2.02 filing after its month-end label, up to the next label or three months | yes |
+| `first_in_45_days` | Filings outside every listed quarter, or all filings if no answer is cached or it lists no quarters, take the first filing in any 45 days, at least 45 days from every other release | yes |
+
+- A listed quarter covers the time from its label to the next label, at most three
+  months. Other item 2.02 filings in a covered quarter are not releases.
+- A quarter whose `reportedDate` matches no item 2.02 filing gets no time. Some
+  companies filed releases under other items, and item 2.02 began in August 2004. The
+  next release is flagged `unlocated_quarter`, so its interval spans two quarters. A
+  date is never guessed from another filing.
+- Each release lists in `passed_over` the item 2.02 filings since the previous
+  release that were not chosen. If one came after the quarter end, the release is
+  flagged `earlier_item_202_filing`: results may have been public before it, as with
+  Starbucks' item 2.02 filing of 8 April 2020. Review or exclude these events.
+- A missing Alpha Vantage date never falls back silently. The old 45-day rule is kept
+  because it still locates most releases and lets companies without cached answers be
+  collected. Excluding them instead would merge news windows into half years and stop
+  collection until the free budget reaches each company. Every such time has
+  `provisional: true` and a `reason`, such as `no cached Alpha Vantage EARNINGS
+  response`. Refresh the cache and rerun to confirm them.
+- Outputs carry `accession`, `rule`, `provisional`, `reason`, `passed_over` and
+  `flags`, prefixed `release_` in consensus rows and `start_` and `end_` in coverage rows.
+
+On the cached pilot since October 2017, every one of the 296 releases matched an
+Alpha Vantage date. The 45-day rule had taken another item 2.02 filing in place of 10
+of them, and had made 2 extra Lilly quarters from December guidance. Seven of the 10
+are flagged `earlier_item_202_filing`. The other three followed December filings.
+
 ## Company disclosures
 
 This collector gathers news that companies issued themselves: PR Newswire releases and
@@ -181,6 +225,9 @@ SEC 8-K filing notices. No account or key is needed. See the
 ```sh
 uv run --locked python -m qepred.disclosures issuers.json data/raw/disclosures --seconds 10800
 ```
+
+Quarter boundaries follow the [release date rules](#release-dates), with cached Alpha
+Vantage answers from `--av-cache`.
 
 Each issuer adds two lists to the fields used for consensus:
 
@@ -193,8 +240,8 @@ Each issuer adds two lists to the fields used for consensus:
 | --- | --- |
 | `news_articles.jsonl` | Records matching the `Article` contract |
 | `rejected.jsonl` | Every candidate not used. `excluded` is a decision, `failed` is a source error to retry |
-| `coverage.jsonl` | Counts per quarter and early, middle and late window |
-| `run.json` | Whether the run is complete, its dates and totals |
+| `coverage.jsonl` | Counts per quarter and early, middle and late window, with both releases' rules and flags. `provisional` is true if either release is |
+| `run.json` | Whether the run is complete, its dates and totals, including provisional quarters |
 
 Use the output only when `run.json` says `complete` and no row is `failed`.
 
@@ -218,8 +265,8 @@ Use the output only when `run.json` says `complete` and no row is `failed`.
 - Companies that use another wire service have few or no releases here. Zero means none
   were found on this wire, not that the company issued none.
 - One event can appear as both a release and an 8-K. Clustering may not merge them.
-- Quarter boundaries in `coverage.jsonl` use provisional 8-K times, so this is not a
-  substitute for `news_retrievals.jsonl`.
+- Quarter boundaries in `coverage.jsonl` are 8-K acceptance times, some of them
+  provisional, so this is not a substitute for `news_retrievals.jsonl`.
 
 ## Quarterly financials from SEC XBRL
 
