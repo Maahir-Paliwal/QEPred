@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 import pytest
 
 from qepred import disclosures
-from qepred.collect import Issuer
+from qepred.collect import Issuer, ReleaseTime
 from qepred.disclosures import coverage, notices, public, wire
 from qepred.newswire import INDEX, ReleaseError, english, links, months, parse, titled
 from qepred.wayback import Client
@@ -149,7 +149,19 @@ def test_notices_use_item_titles_only(tmp_path):
 
 
 def test_coverage_counts_windows_and_late_revisions(tmp_path):
-    dates = [datetime(2019, 4, 23, 11, tzinfo=UTC), datetime(2019, 7, 23, 11, tzinfo=UTC)]
+    dates = [
+        ReleaseTime(
+            accepted=datetime(2019, 4, 23, 11, tzinfo=UTC),
+            accession="a-1",
+            rule="alphavantage_date",
+        ),
+        ReleaseTime(
+            accepted=datetime(2019, 7, 23, 11, tzinfo=UTC),
+            accession="a-2",
+            rule="first_in_45_days",
+            reason="no cached Alpha Vantage EARNINGS response",
+        ),
+    ]
     pages = {
         f"{BASE}/coca-cola-a-1.html": html(),
         f"{BASE}/coca-cola-b-2.html": html(
@@ -163,6 +175,8 @@ def test_coverage_counts_windows_and_late_revisions(tmp_path):
     (row,) = coverage(KO, dates, articles, date(2019, 1, 1), date(2020, 1, 1))
     assert (row["prnewswire_early"], row["prnewswire_late"]) == (2, 0)
     assert row["changed_after_cutoff"] == 1
+    assert row["provisional"] and not row["start_provisional"] and row["end_provisional"]
+    assert row["end_reason"] == "no cached Alpha Vantage EARNINGS response"
 
 
 @pytest.mark.parametrize("refused", [False, True])
@@ -182,11 +196,13 @@ def test_run_reports_whether_it_is_complete(tmp_path, monkeypatch, refused):
     (tmp_path / "issuers.json").write_text(json.dumps([KO.model_dump()]))
     out = tmp_path / "out"
     argv = ["x", str(tmp_path / "issuers.json"), str(out), "--start=2019-05-01", "--end=2019-06-01"]
+    argv.append(f"--av-cache={tmp_path / 'av'}")  # no cached answer: the 45-day fallback
     monkeypatch.setattr(sys, "argv", argv)
     disclosures.main()
     run = json.loads((out / "run.json").read_text())
     assert (run["status"] == "complete") is not refused
     assert run["issuers_done"] == (0 if refused else 1)
+    assert run["provisional_quarters"] == run["quarters"] == 0
     assert len((out / "news_articles.jsonl").read_text().splitlines()) == (0 if refused else 2)
 
 

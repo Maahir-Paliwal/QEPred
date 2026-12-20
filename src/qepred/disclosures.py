@@ -10,7 +10,8 @@ from urllib.error import HTTPError, URLError
 
 from pydantic import TypeAdapter
 
-from .collect import Issuer, filings, limit, releases
+from .alphavantage import cached
+from .collect import Issuer, ReleaseTime, filings, limit, releases
 from .contracts import Article, Record
 from .news import window
 from .newswire import INDEX, ReleaseError, english, fetch, links, months, normalize, parse, titled
@@ -161,11 +162,12 @@ def copies(articles: list[Article], days: int = 3) -> list[str]:
 
 
 def coverage(
-    issuer: Issuer, dates: list[datetime], articles: list[Article], start: date, end: date
+    issuer: Issuer, times: list[ReleaseTime], articles: list[Article], start: date, end: date
 ) -> list[dict[str, object]]:
-    """Article counts per quarter and window, between provisional release times."""
+    """Article counts per quarter and window, between release times, flagged when provisional."""
     rows: list[dict[str, object]] = []
-    for before, after in zip(dates, dates[1:], strict=False):
+    for first, second in zip(times, times[1:], strict=False):
+        before, after = first.accepted, second.accepted
         stop = limit(after)
         if before.date() < start or stop.date() >= end:
             continue
@@ -184,6 +186,9 @@ def coverage(
                     for s in (WIRE, SEC)
                     for w in ("early", "middle", "late")
                 },
+                provisional=first.provisional or second.provisional,
+                **first.describe("start_"),
+                **second.describe("end_"),
             )
         )
     return rows
@@ -194,6 +199,12 @@ def main() -> None:
     parser.add_argument("issuers", type=Path, help="JSON issuer list, see docs/collection.md")
     parser.add_argument("output", type=Path, help="directory rewritten on each run")
     parser.add_argument("--cache", type=Path, default=Path("data/raw/web"))
+    parser.add_argument(
+        "--av-cache",
+        type=Path,
+        default=Path("data/raw/alphavantage/cache"),
+        help="cached Alpha Vantage EARNINGS responses that confirm release dates; never fetched",
+    )
     parser.add_argument("--start", type=date.fromisoformat, default=date(2017, 10, 1))
     parser.add_argument("--end", type=date.fromisoformat, help="exclusive, default this month")
     parser.add_argument("--pause", type=float, default=2, help="seconds between requests")
@@ -218,7 +229,7 @@ def main() -> None:
         for issuer in issuers:
             wired, missed = wire(client, issuer, urls)
             found = wired + notices(client, issuer, args.start, end)
-            dates = releases(client, issuer.cik)
+            dates = releases(client, issuer.cik, cached(args.av_cache, "EARNINGS", issuer.ticker))
             articles += found
             rejected += missed
             quarters += coverage(issuer, dates, found, args.start, end)
@@ -240,6 +251,8 @@ def main() -> None:
         end=end.isoformat(),
         articles=dict(Counter(a.source for a in articles)),
         rejected=dict(Counter(r.status for r in rejected)),
+        provisional_quarters=sum(bool(q["provisional"]) for q in quarters),
+        quarters=len(quarters),
     )
     (args.output / "run.json").write_text(json.dumps(run, indent=2) + "\n")
     print(json.dumps(run), f"{client.requests} requests")
