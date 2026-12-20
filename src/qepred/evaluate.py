@@ -13,6 +13,7 @@ from .models import Forecast, Model, margins, matrix, outcomes, predict
 
 type Results = dict[str, dict[Target, Forecast]]
 type Report = dict[str, object]
+type Scores = dict[Target, dict[str, dict[str, Report]]]
 
 
 def pinball(y: Array, q: Array, alpha: float) -> float:
@@ -83,9 +84,9 @@ def cohorts(rows: list[Observation], vol_threshold: float | None) -> dict[str, l
     return groups
 
 
-def score(rows: list[Observation], results: Results, vol_threshold: float | None) -> Report:
+def score(rows: list[Observation], results: Results, vol_threshold: float | None) -> Scores:
     groups = cohorts(rows, vol_threshold)
-    report: Report = {}
+    report: Scores = {}
     for target in TARGETS:
         y = outcomes(rows, target)
         scale = np.array([r.consensus(target) if target == "revenue" else 1.0 for r in rows])
@@ -103,20 +104,27 @@ def plot_reliability(rows: list[Observation], results: Results, path: Path) -> N
 
     figure = Figure(figsize=(13, 10), layout="constrained")
     axes = figure.subplots(2, 2)
+    figure.suptitle("Beat probability calibration", fontsize=17, fontweight="bold")
+    primary = {"full", "fundamentals", "consensus", "no_early"}
     for col, target in enumerate(TARGETS):
         y = outcomes(rows, target) > 0
         for i, group in enumerate(("all", "megacap")):
             ax = axes[i, col]
-            ax.plot([0, 1], [0, 1], ls="--", color="gray")
+            ax.plot([0, 1], [0, 1], ls="--", color="gray", label="Perfect calibration")
+            ax.grid(alpha=0.15)
+            ax.spines[["top", "right"]].set_visible(False)
             idx = cohorts(rows, None)[group]
             for model, pair in results.items():
                 bins = reliability(y[idx].astype(float), pair[target].probability[idx])
                 ax.plot(
                     [b["probability"] for b in bins],
                     [b["frequency"] for b in bins],
-                    marker="o",
-                    label=model,
-                    alpha=1 if model == "full" else 0.65,
+                    marker={"consensus": "s", "fundamentals": "D", "no_early": "^"}.get(model, "o"),
+                    label=model.replace("_", " ").capitalize(),
+                    alpha=1 if model in primary else 0.45,
+                    lw=2.5 if model == "full" else 1.2,
+                    zorder=5 if model == "full" else 4 if model in primary else 2,
+                    clip_on=False,
                 )
             ax.set(
                 title=f"{target.upper()} · {group} (n={len(idx)})",
@@ -126,7 +134,7 @@ def plot_reliability(rows: list[Observation], results: Results, path: Path) -> N
                 ylim=(0, 1),
             )
     axes[0, 1].legend(loc="center left", bbox_to_anchor=(1, 0.5))
-    figure.savefig(path)
+    figure.savefig(path, dpi=140)
 
 
 def importance(model: Model, x: Array, y: Array, seed: int) -> Report:
@@ -212,3 +220,75 @@ def comparisons(rows: list[Observation], results: Results, seed: int) -> Report:
                 ),
             )
     return gains
+
+
+def summary(scores: Scores, preliminary: bool, validation: bool) -> str:
+    """Human-readable companion to the full per-regime exports."""
+    title = "Validation" if validation else "Holdout"
+    lines = [f"# {title} forecasts", ""]
+    if preliminary:
+        lines += ["**Preliminary run.** Use these outputs to check feasibility only.", ""]
+    if validation:
+        lines += [
+            "Validation observations informed model selection and calibration. Use the untouched holdout to assess generalization.",
+            "",
+        ]
+    lines += [
+        "Positive MAE gains favor the model on the left. EPS errors are USD per share and revenue errors are fractions of consensus.",
+        "",
+    ]
+
+    def number(value: object) -> str:
+        return f"{value:.5g}" if isinstance(value, float) else "—"
+
+    for target in TARGETS:
+        data = scores[target]
+        lines += [f"## {target.upper()}", ""]
+        for group in ("all", "megacap"):
+            count = data["full"][group]["n"]
+            lines += [f"### {group.capitalize()} · {count} events", ""]
+            if not count:
+                continue
+            lines += [
+                "| Model | MAE | Actual MAE (USD) | Brier | Log loss | AUC | 80% coverage | Width |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+            for name, cohort in data.items():
+                values = [
+                    number(cohort[group][k])
+                    for k in (
+                        "mae",
+                        "actual_mae",
+                        "brier",
+                        "log_loss",
+                        "roc_auc",
+                        "coverage_80",
+                        "mean_interval_width",
+                    )
+                ]
+                lines.append(f"| {name} | " + " | ".join(values) + " |")
+            lines.append("")
+        years = sorted(k for k in data["full"] if k.startswith("year/"))
+        lines += [
+            "### Paired MAE gains",
+            "",
+            "| Comparison | All | " + " | ".join(y[5:] for y in years) + " |",
+            "|---|" + "---:|" * (len(years) + 1),
+        ]
+        for base, candidate in COMPARISONS:
+            changes = []
+            for k in ("all", *years):
+                a, b = data[base][k]["mae"], data[candidate][k]["mae"]
+                assert isinstance(a, float) and isinstance(b, float)
+                changes.append(number(a - b))
+            lines.append(f"| {candidate} vs {base} | " + " | ".join(changes) + " |")
+        lines.append("")
+    lines += [
+        "Consensus uses zero correction for point forecasts and training frequencies and quantiles for uncertainty.",
+        "Review [firm and quarter comparisons](comparisons.json) for concentration and sensitivity to extremes.",
+        "The market control holds the market inputs fixed when testing news. Early-news gains alone cannot establish recency bias.",
+        "",
+        "![Reliability across probability bins](reliability.png)",
+        "",
+    ]
+    return "\n".join(lines)

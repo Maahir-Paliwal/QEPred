@@ -12,7 +12,16 @@ from .archive import Archive
 from .artifacts import lines, manifest, predictions, save_cohort, save_features, write
 from .dataset import Design, Observation, build
 from .encoding import Encoder, checksum
-from .evaluate import Report, Results, comparisons, importance, plot_reliability, score, volatility
+from .evaluate import (
+    Report,
+    Results,
+    comparisons,
+    importance,
+    plot_reliability,
+    score,
+    summary,
+    volatility,
+)
 from .financials import TARGETS, Target
 from .matrix import MODELS
 from .models import Baseline, Model, baseline, fit, outcomes
@@ -58,7 +67,8 @@ def freeze(
     return fitted
 
 
-def evaluate(path: Path, fitted: Experiment, rows: list[Observation], seed: int) -> None:
+def evaluate(path: Path, fitted: Experiment, rows: list[Observation], config: Design) -> None:
+    seed = config.seed
     results: Results = {
         "consensus": {t: ref.forecast(len(rows)) for t, ref in fitted.reference.items()}
     }
@@ -70,7 +80,9 @@ def evaluate(path: Path, fitted: Experiment, rows: list[Observation], seed: int)
             results[name][t] = model.forecast(x)
             contributions[f"{name}/{t}"] = importance(model, x, outcomes(rows, t), seed)
     lines(path / "model_predictions.jsonl", predictions(rows, results))
-    write(path / "metrics.json", score(rows, results, fitted.volatility_median))
+    scores = score(rows, results, fitted.volatility_median)
+    write(path / "metrics.json", scores)
+    (path / "report.md").write_text(summary(scores, config.preliminary, path.name == "validation"))
     write(path / "importance.json", contributions)
     write(path / "comparisons.json", comparisons(rows, results, seed))
     write(
@@ -120,7 +132,7 @@ def run(
         full = fitted.models["full"]["eps"]
         for split, rows in data.rows.items():
             save_features(output / split, rows, full)
-        evaluate(output / "validation", fitted, valid, config.seed)
+        evaluate(output / "validation", fitted, valid, config)
         if final:
             # Only start holdout feature construction after all models are frozen.
             holdout = build(db, encoder, config, holdout=True)
@@ -129,7 +141,7 @@ def run(
             save_cohort(folder, holdout)
             test = holdout.rows["test"]
             save_features(folder / "test", test, full)
-            evaluate(folder / "test", fitted, test, config.seed)
+            evaluate(folder / "test", fitted, test, config)
     write(
         output / "completed.json",
         {str(p.relative_to(output)): checksum(p) for p in sorted(output.rglob("*")) if p.is_file()},

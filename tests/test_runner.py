@@ -35,6 +35,7 @@ def test_frozen_holdout_and_exports(tmp_path):
     )
     assert read(test / "metrics.json")["eps"]["full"]["megacap"]["n"] == 4
     assert "early" in read(test / "importance.json")["full/eps"]["q50"]
+    assert "full vs no_early" in (test / "report.md").read_text()
     assert (test / "reliability.png").stat().st_size > 1000
     rows = [
         json.loads(line) for line in (test / "model_predictions.jsonl").read_text().splitlines()
