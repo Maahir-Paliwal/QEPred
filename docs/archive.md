@@ -83,20 +83,48 @@ the observation. Align receipts with the configured cutoff buffer.
 ## Embeddings and financial sentiment
 
 By default the archive also holds `encoder.json` and `article_embeddings.jsonl`.
-Use `--encoder PATH` to read these from a separate directory. The model availability
-time must cover **both** frozen models and precede the prediction, including for
-externally encoded text. Example metadata follows.
+Use `--encoder PATH` to read these from a separate directory. `encoder.json`
+describes the embedding and sentiment models separately, including for externally
+encoded text. Example metadata for the approved models follows
+([text models](experiment.md#text-models)). Replace `<pinned commit>` with the
+ChronoBERT commit actually used.
 
 ```json
-{"model_version":"encoder-and-sentiment-revision","available_at":"2016-01-01T00:00Z","dimensions":768,"positive_index":0,"negative_index":1}
+{
+  "embedding": {"model":"manelalab/chrono-bert-v1-20171231","revision":"<pinned commit>","license":"MIT","training_data_end":"2017-12-31T23:59:59-05:00","released_at":null},
+  "sentiment": {"model":"ProsusAI/finbert","revision":"0bc2ac10dda6","license":"CC-BY-NC-SA-4.0","training_data_end":"2018-10-11T23:59:59-04:00","released_at":null},
+  "dimensions":768,"positive_index":0,"negative_index":1,"duplicate_threshold":null
+}
 ```
+
+| Field | Meaning |
+|---|---|
+| `model`, `revision`, `license` | Repository ID, pinned commit and licence of each model. |
+| `training_data_end` | Last instant of text the model was trained on, with a UTC offset. When only a date is known, use the end of that day in US Eastern time or later. |
+| `released_at` | Release time of the pinned revision. Recorded for provenance only. Use null when unverified, never a guess. |
+| `dimensions` | Embedding length. |
+| `positive_index`, `negative_index` | Sentiment logit indices. FinBERT lists 0 positive, 1 negative, 2 neutral. Verify against the pinned revision. |
+| `duplicate_threshold` | Optional embedding cosine for duplicate detection, calibrated for this encoder. Null or absent disables the embedding criterion. |
+
+**Availability.** A frozen model is available for an event when its training data
+ends before the prediction cutoff. An event is excluded unless the **later**
+`training_data_end` of the two models is strictly before its cutoff. Release dates
+never gate events, in either direction. With the approved models the gate is the
+FinBERT end, so events with cutoffs before about 2018-10-12 are excluded and
+reported as such. The run manifest records each model and the effective gate.
+
+**Older metadata.** Files with `model_version` and `available_at` are rejected with an
+error naming the new fields. `available_at` meant a release date and is not converted.
+To migrate, write both model objects by hand from each model card and training-data
+description. The embedding cache key covers every metadata field except
+`duplicate_threshold`, so migrated metadata re-encodes the text once.
 
 For precomputed data, supply each distinct text once with `text_sha256`, nonzero
 numeric `vector` of the specified dimension and `sentiment` in [−1, 1].
 Hash the UTF-8 headline, adding one newline and the summary only when present.
 Trim outer whitespace on each input. Use the helpers in
 [encoding.py](../src/qepred/encoding.py). Sentiment is positive probability minus
-negative probability. Supply the models' actual revision IDs and availability,
+negative probability. Supply the models' actual revision IDs and training-data ends,
 including the provenance of any external preprocessing.
 
 For local inference omit the precomputed file. Provide `embedding/model.onnx`,
@@ -108,6 +136,36 @@ logits. Check class indices against the model. Inputs are truncated to 256 token
 Run with `uv run --locked --extra encoder python -m qepred ...`.
 The local SQLite table `article_embeddings` caches each text by content and
 versioned encoder configuration. Missing required encodings stop the run.
+
+## Duplicate detection
+
+[news.py](../src/qepred/news.py) clusters a company's articles published within 48
+hours of a story's first article. It merges an article when the normalized headlines
+(casefolded words) are identical, or when their similarity is at least 0.90 across
+publishers or 0.95 within one publisher. A publisher does not syndicate to itself, so
+its near-repeats need a closer match. Each story keeps the first article, its
+encoding and `syndication_count`.
+
+Raw cosine similarity is not comparable across encoders. Mean-pooled ChronoBERT
+vectors are nearly collinear: unrelated headlines and a syndicated copy both score
+about 0.97. Embeddings therefore count only when `duplicate_threshold` is set. Then an
+article also merges when headline similarity is at least 0.65 across publishers or
+0.82 within one, and cosine reaches the threshold. Calibrate it as follows, using
+training-period articles only.
+
+1. Take articles whose news intervals end before `validation_start`, from the same
+   archive and encoder revision. Never inspect validation or test articles.
+2. Within each company, list pairs published within 48 hours whose headline
+   similarity is below the text-only bar but at or above the embedding bar. These
+   are the only pairs the threshold can change.
+3. Label a random sample of at least 200 pairs, without seeing their cosine, as the
+   same story or not. Record the sample, labels, labeller and dates under `data/`.
+4. Choose the lowest threshold whose merged pairs are at least 95% true duplicates.
+   Leave it null if no threshold reaches that, or if fewer than 20 labelled pairs
+   reach it.
+5. Record the threshold, label counts, precision and recall in the experiment notes.
+   Changing it alters news features, so fix it before validation and never tune it on
+   test results.
 
 ## Sourcing an export
 

@@ -36,8 +36,12 @@ On 2026-12-20 the project owner approved these models and the availability rule.
 - Use one ChronoBERT vintage for every event, so training and test share one embedding
   space and PCA fitted on training data stays valid.
 - ChronoBERT cosine similarities are not calibrated: unrelated headlines score about
-  0.97. Duplicate detection in `news.py` must not use its embeddings with the current
-  thresholds.
+  0.97. Duplicate detection therefore uses headlines, timing and publisher only until
+  a `duplicate_threshold` is calibrated on training-period pairs
+  ([duplicate detection](archive.md#duplicate-detection)).
+- `encoder.json` records each model's revision, licence, training-data end and release
+  date. Only the training-data end gates events
+  ([embeddings](archive.md#embeddings-and-financial-sentiment)).
 - Never commit model weights. Record each model's commit, licence and training-data end
   in the run manifest. FinBERT's licence rules out commercial use.
 
