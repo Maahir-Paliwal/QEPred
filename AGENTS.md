@@ -1,3 +1,9 @@
+# Development Guidelines
+
+- All development code must be written in Python.
+- Do not introduce JavaScript, TypeScript, or other implementation languages unless explicitly requested.
+- Prefer standard Python project tooling and conventions.
+
 # Commit Cadence
 
 Make one commit per focused section of work.
