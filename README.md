@@ -7,7 +7,7 @@ consensus. The [V0 specification](specs/v0_spec.md) defines the experiment;
 The Python pipeline imports an offline point-in-time archive, builds one observation
 per issuer and fiscal quarter, and evaluates separate EPS and revenue forecasts.
 It uses XGBoost quantiles, calibrated beat probabilities and a consensus baseline.
-[Archive format and checks](docs/archive.md) · [Experiment design and outputs](docs/experiment.md)
+[Archive format and checks](docs/archive.md) · [Free consensus collection](docs/collection.md) · [Experiment design and outputs](docs/experiment.md)
 
 ## Run a synthetic example
 
