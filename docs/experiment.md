@@ -19,6 +19,28 @@ free sources collected so far contain only what companies published themselves, 
 - 8-K records carry item titles only. The spec defers 8-K text embeddings to V1.
 - Keep `preliminary: true`. Independent news can restore the original question later.
 
+## Text models
+
+On 2026-12-20 the project owner approved these models and the availability rule.
+
+| Role | Model | Training data ends | Licence |
+|---|---|---|---|
+| Financial sentiment | `ProsusAI/finbert`, pinned commit `0bc2ac10dda6` | About 2018-10 (financial data 2013) | CC BY-NC-SA 4.0, non-commercial |
+| Embedding encoder | `manelalab/chrono-bert-v1-20171231` | 2017-12-31 | MIT |
+
+- **Availability rule:** a frozen model is available for an event when its training data
+  ends before the prediction cutoff. Release dates are recorded but do not gate events,
+  because what a model can know is bounded by its training text. The gate is the latest
+  training-data end across all models used. With these two it is about 2018-10-11, so
+  earlier events stay excluded unless an exception is approved.
+- Use one ChronoBERT vintage for every event, so training and test share one embedding
+  space and PCA fitted on training data stays valid.
+- ChronoBERT cosine similarities are not calibrated: unrelated headlines score about
+  0.97. Duplicate detection in `news.py` must not use its embeddings with the current
+  thresholds.
+- Never commit model weights. Record each model's commit, licence and training-data end
+  in the run manifest. FinBERT's licence rules out commercial use.
+
 ## Design file
 
 The runner accepts a JSON object like [the fixture design](../tests/fixtures/demo.json).
