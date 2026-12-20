@@ -4,8 +4,42 @@ Probabilistic quarterly EPS and revenue surprise forecasting relative to analyst
 consensus. The [V0 specification](specs/v0_spec.md) defines the experiment;
 [AGENTS.md](AGENTS.md) defines development conventions.
 
-The repository currently contains the specification, agent skills, and development
-tooling. Forecasting code and tests have not been implemented yet.
+The Python pipeline imports an offline point-in-time archive, builds one observation
+per issuer and fiscal quarter, and evaluates separate EPS and revenue forecasts.
+It uses XGBoost quantiles, calibrated beat probabilities and a consensus baseline.
+[Archive format and checks](docs/archive.md) · [Experiment design and outputs](docs/experiment.md)
+
+## Run a synthetic example
+
+Use Python 3.12 via uv from the repository root. On macOS install the OpenMP
+runtime with `brew install libomp` if XGBoost cannot load it.
+
+```sh
+uv sync --locked
+uv run --locked python -m tests.fixtures.synthetic data/example
+uv run --locked python -m qepred data/example tests/fixtures/demo.json artifacts/example --final
+```
+
+Open **`artifacts/example/holdout/test/report.md`**. The six fictional companies,
+random embeddings and artificial outcomes exercise the pipeline. These numbers
+cannot answer the research questions.
+
+## Work with an archive
+
+Start with the [normalized input contract](docs/archive.md). Copy
+[`tests/fixtures/demo.json`](tests/fixtures/demo.json) to `data/design.json`,
+then set the dates, exposure history, training settings and preliminary status
+for your snapshot. Use a new output directory for each run.
+
+```sh
+uv run --locked python -m qepred data/snapshot data/design.json artifacts/development
+```
+
+The default run stops after validation. Review `audit.json`, `exclusion_audit.jsonl`,
+`selection.json` and `validation/report.md`. Reserve `--final` for the frozen
+experiment. With this flag the runner fits all candidates, freezes the selected models
+and then evaluates the holdout. A normalized export with dated vintages is required.
+No data subscription, pretrained weights or live-provider credentials are bundled.
 
 ## Development
 
@@ -17,20 +51,19 @@ uv sync --locked
 
 uv uses Python 3.12 from `.python-version` and installs the locked development tools
 into `.venv`. Manage dependencies with uv and commit changes to both `pyproject.toml`
-and `uv.lock`. There are no forecasting runtime dependencies yet; packaging is
-disabled until the implementation is added under `src/qepred/`.
+and `uv.lock`. For local ONNX models install the optional encoder dependencies with
+`uv sync --locked --extra encoder` and pass `--extra encoder` to `uv run`.
 
 | Check | Command | When to run |
 |---|---|---|
 | Lockfile consistency | `uv lock --check` | After dependency/configuration changes |
 | Lint | `uv run --locked ruff check .` | After Python changes |
 | Formatting | `uv run --locked ruff format --check .` | After Python changes |
-| Tests | `uv run --locked pytest` | Once tests exist under `tests/` |
-| Types | `uv run --locked mypy src/qepred` | Once implementation exists under `src/qepred/` |
+| Tests | `uv run --locked pytest` | After Python changes |
+| Types | `uv run --locked mypy src/qepred` | After Python changes |
 
-Keep routine tests offline with fixtures or fake providers. pytest returns exit
-code 5 when no tests are collected; that is not a passing test suite. Type checking
-requires source files. Do not add placeholder code or tests just to make checks pass.
+Tests use offline fixtures. Run `uv run --locked --extra encoder pytest` to include
+the optional ONNX test. The default environment skips it when the extra is absent.
 
 Store local provider datasets under `data/` and generated runs/models under
 `artifacts/`; both are ignored by Git. Keep credentials out of committed files.

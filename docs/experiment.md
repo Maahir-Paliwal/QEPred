@@ -1,0 +1,143 @@
+# V0 experiment protocol
+
+Use [the specification](../specs/v0_spec.md) for the research questions. For each
+target, the null is that adding news does not reduce expected absolute surprise
+error. The alternative is a reduction on later, unseen releases. The early-news
+comparison asks the same question conditional on later windows. Both targets use
+the same event cohort. Ties are retained and count as non-beats.
+
+## Design file
+
+The runner accepts a JSON object like [the fixture design](../tests/fixtures/demo.json).
+Supply four offset-aware timestamps. Assign events by prediction time to
+`[train_start, validation_start)`, `[validation_start, test_start)` and
+`[test_start, end)`. Purge any label first available at or after the next boundary.
+Supply earlier records for financial and previous-surprise history.
+Use 5–10 training years when available, one validation year and the last two years
+for evaluation. Use `preliminary: false` for a research run. The minimum checks
+require 100–300 companies including non-megacaps, three training years, one
+validation year and one test year. Short feasibility studies and the fictional
+fixture require `preliminary: true`. Report any previous use of the holdout in
+`prior_test_exposure`, including any earlier runs on the same period.
+
+Optional settings and implementation choices follow.
+
+| Setting | Default | Use |
+|---|---|---|
+| `buffer_minutes` | 5 | Before the XNYS close on AMC day or the previous trading day for BMO. Uses actual holiday and shortened sessions. Increase for uncertain timestamps. |
+| `max_consensus_age_days` | 7 | Calendar-day age limit for current and each prior event's own consensus. Document any change before testing. |
+| `seed` | 42 | PCA, XGBoost, permutation and bootstrap sampling. |
+| `depths` | [2, 4] | Candidate tree depths. |
+| `rounds` | 80 | Boosting rounds at learning rate 0.06. |
+
+The importer validates and hashes all input tables. Development builds omit
+holdout observations from feature engineering, target statistics, training and
+evaluation. The optional final run freezes choices before constructing holdout
+features. Historical information that becomes public during the holdout can
+enter a later event's features. No model updates use holdout labels. Each run
+requires a new directory. A separate directory cannot guarantee an untouched
+test if a person has already inspected that period.
+
+## Feature and quality rules
+
+- Use the latest eligible matching consensus. Reject unknown or inconsistent
+  timing, nonpositive revenue denominators, missing actuals, zero analyst counts
+  and unverified news coverage. Require four contiguous matching reported quarters
+  and the immediately previous surprise. Store the first exclusion reason for each
+  ineligible event. Structural archive errors fail the import.
+- EPS surprise is actual minus consensus. Revenue surprise divides that difference
+  by consensus. Reconstruct EPS by addition and revenue by multiplying consensus
+  by one plus surprise. For growth use absolute prior revenue as denominator,
+  leaving zero denominators missing. Acceleration is the difference between two
+  successive QoQ growth rates. YoY compares quarter −1 with −5. Four-quarter
+  surprise summaries require complete histories and use population dispersion.
+- Market returns use exact completed-session endpoints, including the last close
+  at or before the prior release. Daily volatility is the unannualized population
+  standard deviation of 20 simple returns. Relative volume divides latest volume
+  by its trailing 20-session average, including the current session for
+  `current_relative_volume` and excluding it for `relative_volume_20d`.
+  Missing or split-incompatible prices leave affected features missing.
+- Split elapsed UTC time from previous release to cutoff into thirds. Exact
+  internal boundaries belong to the later window. Cluster within 48 hours of
+  the earliest canonical story by normalized headline, publisher and embedding
+  cosine similarity. Count canonical articles once and record raw syndication
+  counts. Average their vectors per window. Empty windows have zero counts,
+  missing sentiment and missing components. Keep missing values for XGBoost.
+  Recluster restricted windows independently and remove the all-quarter count.
+- Use the reviewable source IDs and effective timestamps in event features to
+  trace input vintages. Ensure the archive's schedule knowledge, accounting
+  adjustments, universe and model training history are independently verifiable.
+
+## Models and validation
+
+| Name | Inputs |
+|---|---|
+| `consensus` | Zero correction. Training beat rates and empirical quantiles serve as separate probability and distribution references. |
+| `fundamentals` | Consensus, analyst counts, historical financials and prior errors. |
+| `news` | Consensus, analyst counts, news components, sentiment and counts. |
+| `full` | All of the above and market features. |
+| `market_control` | Fundamentals and market features. |
+| `sentiment_volume` | Full model without semantic components. |
+| `pooled` | Full model with a single pooled semantic vector and the same window metadata. |
+| `early`, `late`, `no_early` | Full model restricted to early, late or middle plus late news respectively. |
+
+For each semantic model, fit PCA to nonempty **training** pools from its allowed
+windows. Evaluate 32, 16 and 64 components by validation median MAE for each
+target, together with the depth grid. Preliminary mode skips sizes exceeding
+the encoder dimension or the number of training pools minus one. At least 17
+nonempty pools and 16 dimensions are needed for each semantic experiment.
+The selected depth and representation also apply to the lower and upper quantiles
+and a distinct beat classifier. The point estimate remains the median when
+bounds cross. Clamp crossed bounds to that median and report the count.
+
+Calibrate classifier margins on validation observations with Platt scaling.
+Use isotonic regression with at least 1,000 validation observations and at least
+100 in each class. Both training and validation need both classes for each
+target. Validation scores reflect selection and calibration on those observations.
+
+## Reading a run
+
+- `manifest.json` records the command, snapshot hashes, source versions, fixed
+  universe, experiment settings, code and dependency identities. `selection.json`
+  records the candidate scores, feature order and chosen settings. `models.pkl`
+  stores all trees, PCA, calibration and training references. Only load trusted
+  artifacts with the matching environment.
+- `audit.json` reports coverage, missingness, class balance, source use and
+  exclusions. `exclusion_audit.jsonl` lists affected events. Check year and firm
+  counts, sector mix, unusual target ranges and missing features before drawing
+  conclusions. Firm-quarters may share shocks. Treat distinct dates and firms
+  as coverage measures, not independent sample sizes.
+- `train/` and `validation/` contain keyed features and labels. The exported
+  feature table includes the full available training PCA basis. Selected models
+  consume their recorded subset. With `--final`, holdout audits are in
+  `holdout/` and results are in `holdout/test/`.
+- Open `report.md` for an overview. `model_predictions.jsonl` includes both
+  targets, consensus, surprise point and quantiles, reconstructed actual forecasts,
+  beat probabilities and flags. `metrics.json` includes overall, megacap, year,
+  sector and volatility groups. The training median defines volatility regimes.
+  Empty groups report zero observations. ROC-AUC is null for single-class groups.
+  Inspect `reliability.png` and bin counts alongside Brier score, log loss,
+  pinball loss, 80% coverage and width.
+- `comparisons.json` reports paired MAE reductions. Positive values favor the
+  candidate. Inspect year, firm and quarter breakdowns, equal-weighted means
+  and sensitivity after removing the largest 1% of absolute paired differences.
+  The 95% percentile intervals use 2,000 paired cluster resamples separately
+  for each grouping. They are exploratory with few clusters and do not jointly
+  correct for time and firm dependence or multiple comparisons.
+- `importance.json` sums mean absolute TreeSHAP contributions within groups for
+  each raw tree output, including log odds for beat classifiers. Five joint
+  permutations per group measure increased pinball loss or calibrated Brier
+  score. Associations alone cannot establish causation.
+
+Prioritize consistent holdout MAE reductions for `full` over `fundamentals`
+across periods and many companies. Inspect `market_control` to distinguish added
+news from added prices. Compare `full` with `no_early` for the recency question.
+A concentrated or fragile gain is insufficient to justify V1. Compare the
+reconstructed forecasts with consensus in USD as well. Synthetic evidence
+cannot establish predictive value or psychological mechanisms.
+
+A successful run ends with `completed.json` containing artifact checksums.
+To reproduce it, use the recorded Git revision, lockfile, unchanged input
+hashes and the command in the manifest. Preserve the original run. Compare
+keyed predictions and metrics exactly on the same environment and investigate
+any differences before treating a rerun as equivalent.
