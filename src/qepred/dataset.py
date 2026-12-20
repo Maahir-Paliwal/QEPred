@@ -1,0 +1,177 @@
+"""Construct a common evaluation cohort and an auditable, purged time split."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Literal, Self
+
+from pydantic import Field, model_validator
+
+from .archive import Archive
+from .contracts import Company, Event, Record, Timestamp
+from .encoding import Encoder
+from .financials import Evidence, Features, Policy, Target, estimate, fundamentals, history, labels
+from .market import market_features
+from .news import WINDOWS, Pools, articles_as_of, news_features, window
+from .timing import Excluded, cutoff
+
+type Split = Literal["train", "validation", "test"]
+SUBSETS = {"early": ("early",), "late": ("late",), "no_early": ("middle", "late")}
+
+
+class Design(Record):
+    train_start: Timestamp
+    validation_start: Timestamp
+    test_start: Timestamp
+    end: Timestamp
+    preliminary: bool
+    prior_test_exposure: str
+    buffer_minutes: int = Field(default=5, ge=1, le=120)
+    max_consensus_age_days: int = Field(default=7, ge=1)
+    seed: int = Field(default=42, ge=0, le=2**31 - 1)
+    rounds: int = Field(default=80, gt=0)
+    depths: list[int] = Field(default=[2, 4], min_length=1)
+
+    @model_validator(mode="after")
+    def validate_design(self) -> Self:
+        if not self.train_start < self.validation_start < self.test_start < self.end:
+            raise ValueError("unordered split boundaries")
+        if any(d < 1 or d > 8 for d in self.depths):
+            raise ValueError("depth outside 1–8")
+        if not self.preliminary and (
+            (self.validation_start - self.train_start).days < 3 * 365
+            or (self.test_start - self.validation_start).days < 365
+            or (self.end - self.test_start).days < 365
+        ):
+            raise ValueError("short history requires preliminary mode")
+        return self
+
+
+@dataclass
+class News:
+    values: Features
+    pools: Pools
+
+
+@dataclass
+class Observation:
+    event: Event
+    company: Company
+    evidence: Evidence
+    groups: dict[str, Features]
+    news: dict[str, News]
+    syndication: dict[str, int]
+    y: dict[Target, float]
+
+    @property
+    def at(self) -> datetime:
+        return self.evidence.at
+
+    def consensus(self, target: Target) -> float:
+        c = self.groups["consensus"][f"consensus_{target}"]
+        assert c is not None
+        return c
+
+    def identity(self) -> dict[str, object]:
+        return dict(
+            company=self.company.company,
+            fiscal_year=self.event.fiscal_year,
+            fiscal_quarter=self.event.fiscal_quarter,
+            earnings_timestamp=self.event.earnings_timestamp,
+            prediction_timestamp=self.at,
+        )
+
+
+def observation(db: Archive, event: Event, encoder: Encoder, policy: Policy) -> Observation:
+    at = cutoff(event, policy.buffer_minutes)
+    evidence = Evidence(at)
+    company = db.companies[event.company]
+    evidence.add("company", company)
+    if encoder.info.available_at > at:
+        raise Excluded("encoder unavailable at cutoff")
+    c = estimate(db, event, at, policy)
+    evidence.add("consensus", c)
+    y = labels(event, c)
+    consensus: Features = dict(
+        consensus_eps=c.eps,
+        consensus_revenue=c.revenue,
+        analyst_count_eps=c.analyst_count_eps,
+        analyst_count_revenue=c.analyst_count_revenue,
+    )
+    financial = fundamentals(db, event, evidence)
+    surprises, previous = history(db, event, evidence, policy)
+    market = market_features(db, event.company, previous, evidence)
+    groups = dict(consensus=consensus, fundamentals=financial, surprises=surprises, market=market)
+    articles = articles_as_of(db, event.company, previous, evidence)
+    values, pools, counts = news_features(articles, previous, at, encoder)
+    news = {"all": News(values, pools)}
+    # Recluster restricted inputs. Even a duplicate across thirds can disclose omitted news.
+    for name, windows in SUBSETS.items():
+        allowed = [a for a in articles if window(a.published, previous, at) in windows]
+        partial, vectors, _ = news_features(allowed, previous, at, encoder)
+        news[name] = News(
+            {k: v for k, v in partial.items() if k.startswith(windows)},
+            {k: v for k, v in vectors.items() if k in windows},
+        )
+    if not articles:
+        evidence.flags.append("verified zero news")
+    evidence.flags.extend(f"empty {w} window" for w in WINDOWS if w not in pools)
+    evidence.flags.extend(
+        f"missing {k}" for k, v in (consensus | financial | surprises).items() if v is None
+    )
+    return Observation(event, company, evidence, groups, news, counts, y)
+
+
+@dataclass
+class Dataset:
+    rows: dict[Split, list[Observation]] = field(default_factory=dict)
+    exclusions: list[dict[str, object]] = field(default_factory=list)
+
+
+def build(db: Archive, encoder: Encoder, design: Design, *, holdout: bool = False) -> Dataset:
+    if not design.preliminary and (
+        not 100 <= len(db.companies) <= 300 or all(c.megacap for c in db.companies.values())
+    ):
+        raise ValueError("V0 requires 100–300 issuers including non-megacaps")
+    if any(c.effective_timestamp > design.train_start for c in db.companies.values()):
+        raise ValueError("universe not fixed at training start")
+    policy = Policy(design.buffer_minutes, design.max_consensus_age_days)
+    data = Dataset({"test": []} if holdout else {"train": [], "validation": []})
+    for event in db.events.values():
+        at = None
+        try:
+            at = cutoff(event, design.buffer_minutes)
+            if not design.train_start <= at < design.end:
+                raise Excluded("outside experiment range")
+            split: Split = (
+                "train"
+                if at < design.validation_start
+                else "validation"
+                if at < design.test_start
+                else "test"
+            )
+            if split not in data.rows:
+                continue
+            boundary = {
+                "train": design.validation_start,
+                "validation": design.test_start,
+                "test": design.end,
+            }[split]
+            if event.effective_timestamp >= boundary:
+                raise Excluded("label not yet available at split boundary")
+            data.rows[split].append(observation(db, event, encoder, policy))
+        except Excluded as error:
+            if holdout and (at is None or not design.test_start <= at < design.end):
+                continue  # already audited during development
+            data.exclusions.append(
+                dict(
+                    company=event.company,
+                    fiscal_year=event.fiscal_year,
+                    fiscal_quarter=event.fiscal_quarter,
+                    prediction_timestamp=at,
+                    source_id=event.source_id,
+                    reason=str(error),
+                )
+            )
+    for rows in data.rows.values():
+        rows.sort(key=lambda row: (row.at, row.event.key))
+    return data
