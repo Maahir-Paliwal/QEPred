@@ -6,7 +6,7 @@ from urllib.error import HTTPError
 import pytest
 
 from qepred.collect import Issuer, collect, limit
-from qepred.wayback import Client, Stopped
+from qepred.wayback import Client, Stopped, ascii_url
 from qepred.yahoo import PageError, parse, upcoming
 
 AT = datetime(2019, 4, 15, 12, tzinfo=UTC)
@@ -132,3 +132,9 @@ def test_throttling_stops_without_caching(tmp_path):
     with pytest.raises(Stopped, match="429"):
         Client(tmp_path, seconds=60, get=busy).read("https://example.test")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_non_ascii_urls_are_percent_encoded():
+    url = "https://www.prnewswire.com/news-releases/the-home-depot-organizar\u00e1-1.html?a=b&c=%20"
+    assert ascii_url(url) == url.replace("\u00e1", "%C3%A1")
+    assert ascii_url(ascii_url(url)) == ascii_url(url)

@@ -30,9 +30,14 @@ def stamp(value: str) -> datetime:
     return datetime.strptime(value, "%Y%m%d%H%M%S").replace(tzinfo=UTC)
 
 
+def ascii_url(url: str) -> str:
+    """Percent-encode characters such as accents that HTTP request lines cannot carry."""
+    return quote(url, safe="%/:=&?~#+!$,;'@()*[]")
+
+
 def download(url: str) -> tuple[str, bytes]:
     with urlopen(
-        Request(url, headers={"User-Agent": "research-archive-client/0.1"}), timeout=30
+        Request(ascii_url(url), headers={"User-Agent": "research-archive-client/0.1"}), timeout=30
     ) as r:
         body: bytes = r.read()
         return r.url, gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body
