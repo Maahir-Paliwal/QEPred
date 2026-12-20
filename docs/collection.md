@@ -35,3 +35,19 @@ output covers only the issuers completed so far.
   2018–2021. Report the selection effect with any result.
 - Requests are serial with a five second pause. The run stops on HTTP 429 or 503.
   Do not run several copies at once. Check the source terms before wider use.
+
+## Approved exception: undated Alpha Vantage consensus
+
+The [specification](../specs/v0_spec.md) bars features whose availability cannot be
+verified. Alpha Vantage quarterly estimates carry no as-of date. The project owner
+approved using them on 2026-12-20 on these conditions.
+
+- Set `preliminary: true` and label every result preliminary.
+- State that the timing of consensus is unproven. Estimates may include revisions
+  made after the prediction cutoff.
+- Keep dated Yahoo captures as a check and report how closely they agree.
+
+Evidence so far covers 44 releases from KO, JNJ, HD, CAT and IBM, compared with Yahoo
+captures made before each release. EPS agreed within one cent for 35 and revenue
+within 0.2% for 37. The largest gaps were $0.12 and 5.0%, for JNJ in 2023 Q3. This
+supports, but does not prove, that the values predate the results.
