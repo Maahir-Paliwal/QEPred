@@ -548,7 +548,9 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="company matching config")
     parser.add_argument("output", type=Path, help="output directory, e.g. data/raw/gdelt")
-    parser.add_argument("--table", default="gdelt.titles_v1", help="dataset.table in the configured project")
+    parser.add_argument(
+        "--table", default="gdelt.titles_v1", help="dataset.table in the configured project"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     scan = sub.add_parser("extract", help="run the extraction scan into --table")
     scan.add_argument("--end", type=date.fromisoformat, required=True, help="exclusive day")
