@@ -1,5 +1,27 @@
 # Collect free data
 
+## Universe identifiers
+
+`data/raw/universe_v0.json` lists the 30 companies of the
+[preliminary run](../specs/v0_spec.md#14-preliminary-free-data-run-approved-deviations).
+`company` is a permanent id, the company's earliest CIK. `cik` is the SEC filer the
+collectors read. They differ only for Disney.
+
+| Company | Filer collected | Not merged | Effect |
+| --- | --- | --- | --- |
+| Disney, `cik-1001039` | 1744489, the Walt Disney Company since the Fox deal of March 2019 | 1001039, now TWDC Enterprises 18, which filed until early 2019 | Releases and filings start with fiscal 2019 Q2. Earlier quarters come only from comparatives in later filings |
+| Exxon Mobil, `cik-34088` | 34088 | 2115436, ExxonMobil Holdings, the parent since its move to Texas on 1 July 2026 | Releases from 2026 Q2 and SEC quarters from 2026 Q2 are missing |
+
+On 2026-12-21 every other filer had three 10-Qs, a 10-K and at least four 8-K item 2.02
+filings in each year from 2017. Merging two filers would need multi-CIK support in every
+collector. That is not worth it for this run: the GDELT window excludes Disney's events
+before fiscal 2020 Q1 anyway, and Exxon loses two quarters at the end.
+
+Honeywell's filer is continuous, but two changes in 2026 break its series. Diluted shares
+halve from the 2026 Q2 10-Q, which the collector detects as a split of ratio 0.5. Revenue
+halves from the 2026 Q3 10-Q, which restated 2025 Q3 the same way, consistent with a
+business separation. Nothing flags the revenue change.
+
 ## Consensus
 
 The collector finds analyst estimates in public web captures of Yahoo Finance
