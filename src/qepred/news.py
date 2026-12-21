@@ -172,14 +172,16 @@ def news_features(
     values: Features = {"total_article_count": len(stories)}
     pools: Pools = {}
     syndication = {}
+    vectors = np.asarray([s.encoding.vector for s in stories])  # converted once, then indexed
     for name in (*WINDOWS, "quarter"):
-        selected = [
-            s
-            for s in stories
+        indices = [
+            i
+            for i, s in enumerate(stories)
             if name == "quarter" or window(s.article.published, start, end) == name
         ]
+        selected = [stories[i] for i in indices]
         if selected:
-            pools[name] = np.mean([s.encoding.vector for s in selected], axis=0).tolist()
+            pools[name] = np.mean(vectors[indices], axis=0).tolist()
         if name == "quarter":
             continue
         sentiments = [s.encoding.sentiment for s in selected]

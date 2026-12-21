@@ -4,6 +4,7 @@ import sqlite3
 from datetime import timedelta
 from difflib import SequenceMatcher
 
+import numpy as np
 import pytest
 
 from qepred.archive import Archive
@@ -275,3 +276,13 @@ def test_filtered_cluster_matches_pairwise_scan(data, threshold):
     assert summary(cluster(articles, encoder)) == expected
     assert any(count > 1 for _, count in expected)
     assert cluster([], encoder) == []
+
+
+def test_indexed_pool_means_match_per_window_conversion():
+    """Pools average rows of one converted matrix; the means must be bitwise unchanged."""
+    rng = np.random.default_rng(0)
+    rows = rng.normal(size=(500, 768)).tolist()
+    for size in (1, 2, 7, 250, 500):
+        indices = sorted(rng.choice(500, size=size, replace=False).tolist())
+        direct = np.mean([rows[i] for i in indices], axis=0).tolist()
+        assert np.mean(np.asarray(rows)[indices], axis=0).tolist() == direct
