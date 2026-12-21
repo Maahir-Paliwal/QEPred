@@ -1,0 +1,723 @@
+{
+ "version": "gdelt-match-v1",
+ "notes": [
+  "names: case-sensitive whole-word match in the unescaped page title.",
+  "ambiguous: counts only when a context word (case-insensitive word prefix) is also in the title.",
+  "url: lowercase hyphenated tokens matched in the last URL path segment, used when the title does not name the company.",
+  "exclude: case-insensitive regexes; a title matching one is rejected for that company.",
+  "NYSE/Nasdaq ticker forms such as 'NYSE: KO' are added automatically. Bare tickers appear in names only when distinctive.",
+  "Target, Visa and similar common-word companies are not in this universe.",
+  "publishers: only headlines from these source domains are kept: major English general, business and finance outlets plus trade press for the universe's industries. Aggregators (biztoc, msn, iheart, wn.com, menafn), press-release wires (already a separate source) and gadget, entertainment and local sites are left out to keep volume and noise low for a preliminary backtest."
+ ],
+ "publishers": [
+  "247wallst.com",
+  "adage.com",
+  "adweek.com",
+  "afr.com",
+  "aljazeera.com",
+  "apnews.com",
+  "arstechnica.com",
+  "aviationweek.com",
+  "axios.com",
+  "barrons.com",
+  "bbc.co.uk",
+  "bbc.com",
+  "beckershospitalreview.com",
+  "benzinga.com",
+  "biopharmadive.com",
+  "bizjournals.com",
+  "bloomberg.com",
+  "bnnbloomberg.ca",
+  "businessinsider.com",
+  "cbc.ca",
+  "cbsnews.com",
+  "chainstoreage.com",
+  "channelnewsasia.com",
+  "chicagotribune.com",
+  "cnbc.com",
+  "cnet.com",
+  "cnn.com",
+  "computerworld.com",
+  "crn.com",
+  "ctvnews.ca",
+  "deadline.com",
+  "economist.com",
+  "endpts.com",
+  "engadget.com",
+  "fiercebiotech.com",
+  "fiercehealthcare.com",
+  "fiercepharma.com",
+  "fiercewireless.com",
+  "financialpost.com",
+  "flightglobal.com",
+  "fooddive.com",
+  "fool.com",
+  "forbes.com",
+  "fortune.com",
+  "foxbusiness.com",
+  "freightwaves.com",
+  "ft.com",
+  "geekwire.com",
+  "go.com",
+  "grocerydive.com",
+  "healthcaredive.com",
+  "hollywoodreporter.com",
+  "independent.co.uk",
+  "investing.com",
+  "investopedia.com",
+  "investorplace.com",
+  "investors.com",
+  "irishtimes.com",
+  "kiplinger.com",
+  "latimes.com",
+  "law360.com",
+  "lightreading.com",
+  "marketscreener.com",
+  "marketwatch.com",
+  "mediapost.com",
+  "modernhealthcare.com",
+  "modernretail.co",
+  "morningstar.com",
+  "nasdaq.com",
+  "naturalgasintel.com",
+  "nbcnews.com",
+  "newsweek.com",
+  "npr.org",
+  "nrn.com",
+  "nytimes.com",
+  "oilprice.com",
+  "pharmaceutical-technology.com",
+  "proactiveinvestors.com",
+  "pymnts.com",
+  "qsrmagazine.com",
+  "qz.com",
+  "railwayage.com",
+  "restaurantdive.com",
+  "retaildive.com",
+  "reuters.com",
+  "rigzone.com",
+  "rttnews.com",
+  "scmp.com",
+  "seattletimes.com",
+  "seekingalpha.com",
+  "sfgate.com",
+  "siliconangle.com",
+  "simpleflying.com",
+  "spglobal.com",
+  "startribune.com",
+  "statnews.com",
+  "streetinsider.com",
+  "supplychaindive.com",
+  "techcrunch.com",
+  "telecompaper.com",
+  "telegraph.co.uk",
+  "theglobeandmail.com",
+  "theguardian.com",
+  "thehill.com",
+  "theregister.com",
+  "thestreet.com",
+  "theverge.com",
+  "thewrap.com",
+  "trains.com",
+  "upi.com",
+  "usatoday.com",
+  "variety.com",
+  "venturebeat.com",
+  "washingtonpost.com",
+  "wired.com",
+  "worldoil.com",
+  "wsj.com",
+  "yahoo.com",
+  "zacks.com",
+  "zdnet.com"
+ ],
+ "companies": [
+  {
+   "company": "cik-200406",
+   "ticker": "JNJ",
+   "names": [
+    "Johnson & Johnson",
+    "Johnson and Johnson",
+    "Johnson&Johnson",
+    "J&J",
+    "JNJ",
+    "Janssen",
+    "Stelara",
+    "Darzalex"
+   ],
+   "url": [
+    "johnson-johnson",
+    "johnson-and-johnson",
+    "johnsonandjohnson"
+   ],
+   "exclude": [
+    "J&J Snack",
+    "Janssen (?!(Pharma|Biotech|vaccine|Research|COVID|drug))"
+   ]
+  },
+  {
+   "company": "cik-21344",
+   "ticker": "KO",
+   "names": [
+    "Coca-Cola",
+    "Coca Cola",
+    "Coke"
+   ],
+   "url": [
+    "coca-cola"
+   ],
+   "exclude": [
+    "Coca[- ]Cola (HBC|FEMSA|Femsa|European|Europacific|Amatil|Consolidated|Bottling|Içecek|Icecek|Beverages Africa|Hellenic|Andina|Embonor|Bottlers|Arena|Stadium|Coliseum)",
+    "cocaine",
+    "coke (oven|plant|battery|batteries)",
+    "coking",
+    "(metallurgical|petroleum|pet|met) coke",
+    "Coke Studio"
+   ]
+  },
+  {
+   "company": "cik-354950",
+   "ticker": "HD",
+   "names": [
+    "Home Depot"
+   ],
+   "url": [
+    "home-depot"
+   ],
+   "exclude": [
+    "\\b(at|outside|near|in|behind|from|inside) (a|the|an|local|two|several)?\\s?[\\w' ]{0,25}Home Depot\\b(?! (Inc|Foundation|stock|shares|earnings|sales))",
+    "Home Depot (parking|store) lot",
+    "Home Depots\\b"
+   ]
+  },
+  {
+   "company": "cik-18230",
+   "ticker": "CAT",
+   "names": [
+    "Caterpillar"
+   ],
+   "url": [
+    "caterpillar-inc"
+   ],
+   "exclude": [
+    "moth\\b",
+    "butterfl",
+    "insect",
+    "garden",
+    "woolly",
+    "venom",
+    "\\bsting",
+    "hungry caterpillar",
+    "colin the",
+    "cuthbert",
+    "cake",
+    "larva",
+    "species",
+    "\\bbugs?\\b",
+    "caterpillars",
+    "frapp",
+    "caterpillar (club|track)"
+   ]
+  },
+  {
+   "company": "cik-1065280",
+   "ticker": "NFLX",
+   "names": [
+    "Netflix",
+    "NFLX"
+   ],
+   "url": [
+    "netflix"
+   ]
+  },
+  {
+   "company": "cik-320193",
+   "ticker": "AAPL",
+   "names": [
+    "Apple",
+    "AAPL",
+    "iPhone",
+    "iPhones",
+    "iPad",
+    "MacBook",
+    "AirPods",
+    "Tim Cook",
+    "App Store"
+   ],
+   "url": [
+    "apple-inc",
+    "aapl",
+    "iphone"
+   ],
+   "exclude": [
+    "Apple (Daily|Blossom|Valley|Cup|Hill|Festival|Butter|Pie|Cider|Orchard|Harvest|Picking|Crisp|Tree|Juice|Sauce|Crumble|Fritter|Brandy|Jack|Martin)",
+    "Big Apple",
+    "Fiona Apple",
+    "candy apple",
+    "toffee apple",
+    "Adam's Apple",
+    "apple (a day|cider vinegar)",
+    "\\bapples\\b"
+   ]
+  },
+  {
+   "company": "cik-829224",
+   "ticker": "SBUX",
+   "names": [
+    "Starbucks",
+    "SBUX"
+   ],
+   "url": [
+    "starbucks"
+   ]
+  },
+  {
+   "company": "cik-59478",
+   "ticker": "LLY",
+   "names": [
+    "Eli Lilly",
+    "LLY",
+    "Zepbound",
+    "Mounjaro",
+    "tirzepatide",
+    "orforglipron",
+    "donanemab",
+    "Kisunla",
+    "retatrutide",
+    "Trulicity",
+    "Verzenio"
+   ],
+   "ambiguous": [
+    "Lilly"
+   ],
+   "context": [
+    "drug",
+    "shares",
+    "stock",
+    "obes",
+    "weight",
+    "trial",
+    "pill",
+    "diabet",
+    "Alzheimer",
+    "earnings",
+    "insulin",
+    "CEO",
+    "FDA",
+    "pharma",
+    "revenue",
+    "profit",
+    "quarter",
+    "guidance",
+    "acqui",
+    "deal",
+    "price",
+    "GLP",
+    "cancer",
+    "plant",
+    "factory",
+    "manufactur",
+    "invest",
+    "Novo",
+    "Wegovy",
+    "Ozempic"
+   ],
+   "url": [
+    "eli-lilly"
+   ],
+   "exclude": [
+    "Lilly Endowment",
+    "Evangeline Lilly",
+    "Lilly Becker",
+    "Lilly Singh",
+    "Lilly King",
+    "Lilly Pulitzer",
+    "Lilly Allen",
+    "Lilly James",
+    "Lilly Reinhart"
+   ]
+  },
+  {
+   "company": "cik-789019",
+   "ticker": "MSFT",
+   "names": [
+    "Microsoft",
+    "MSFT",
+    "Satya Nadella"
+   ],
+   "url": [
+    "microsoft"
+   ]
+  },
+  {
+   "company": "cik-1018724",
+   "ticker": "AMZN",
+   "names": [
+    "Amazon",
+    "Amazon.com",
+    "AMZN",
+    "Andy Jassy",
+    "AWS",
+    "Amazon Web Services"
+   ],
+   "url": [
+    "amazon-com",
+    "amzn"
+   ],
+   "exclude": [
+    "Amazon (rainforest|river|basin|jungle|forest|tribe|region|fires?|deforestation)",
+    "Amazonas",
+    "Amazonia",
+    "deforest",
+    "(Brazilian|Peruvian|Ecuadorian|Colombian|Bolivian|Venezuelan) Amazon",
+    "\\bthe Amazon\\b(?!'s| (warehouse|store|app|deal|Prime|seller|union|worker|delivery|founder|boss|CEO))",
+    "indigenous",
+    "Amazon Women"
+   ]
+  },
+  {
+   "company": "cik-1652044",
+   "ticker": "GOOGL",
+   "names": [
+    "Google",
+    "Alphabet Inc",
+    "GOOGL",
+    "GOOG",
+    "Sundar Pichai",
+    "Waymo"
+   ],
+   "ambiguous": [
+    "Alphabet"
+   ],
+   "context": [
+    "Google",
+    "shares",
+    "stock",
+    "earnings",
+    "revenue",
+    "Waymo",
+    "parent",
+    "quarter",
+    "profit",
+    "antitrust",
+    "CEO",
+    "Pichai",
+    "investor",
+    "market",
+    "billion",
+    "AI"
+   ],
+   "url": [
+    "alphabet-inc",
+    "googl"
+   ],
+   "exclude": [
+    "Google Doodles?",
+    "alphabet soup"
+   ]
+  },
+  {
+   "company": "cik-1045810",
+   "ticker": "NVDA",
+   "names": [
+    "Nvidia",
+    "NVIDIA",
+    "NVDA",
+    "Jensen Huang"
+   ],
+   "url": [
+    "nvidia"
+   ]
+  },
+  {
+   "company": "cik-50863",
+   "ticker": "INTC",
+   "names": [
+    "Intel",
+    "INTC",
+    "Pat Gelsinger",
+    "Lip-Bu Tan"
+   ],
+   "url": [
+    "intel-corp",
+    "intc"
+   ],
+   "exclude": [
+    "\\b(military|defen[cs]e|security|Russian|Ukrain\\w*|Israeli|U\\.?S\\.?|American|British|foreign|human|threat|actionable|secret|spy|leaked|new|latest|false|bad|faulty|enemy|Iranian|Chinese) intel\\b",
+    "intel (agency|agencies|chief|chiefs|community|officials?|reports?|sharing|committee|services|operation|failure|assessment|briefing|source|sources)\\b",
+    "intelligence"
+   ]
+  },
+  {
+   "company": "cik-858877",
+   "ticker": "CSCO",
+   "names": [
+    "Cisco",
+    "CSCO"
+   ],
+   "url": [
+    "cisco"
+   ],
+   "exclude": [
+    "Cisco Adler",
+    "San Cisco",
+    "Cisco Kid"
+   ]
+  },
+  {
+   "company": "cik-34088",
+   "ticker": "XOM",
+   "names": [
+    "Exxon",
+    "ExxonMobil",
+    "Exxon Mobil",
+    "XOM",
+    "Darren Woods"
+   ],
+   "url": [
+    "exxon"
+   ]
+  },
+  {
+   "company": "cik-93410",
+   "ticker": "CVX",
+   "names": [
+    "Chevron",
+    "CVX",
+    "Mike Wirth"
+   ],
+   "url": [
+    "chevron-corp"
+   ],
+   "exclude": [
+    "Chevron (deference|doctrine|precedent|decision|ruling|case)",
+    "overturn\\w* (the )?Chevron",
+    "Chevron v\\.?",
+    "Loper Bright"
+   ]
+  },
+  {
+   "company": "cik-80424",
+   "ticker": "PG",
+   "names": [
+    "Procter & Gamble",
+    "Procter and Gamble",
+    "Procter&Gamble",
+    "P&G"
+   ],
+   "url": [
+    "procter-gamble",
+    "procter-and-gamble"
+   ]
+  },
+  {
+   "company": "cik-77476",
+   "ticker": "PEP",
+   "names": [
+    "PepsiCo",
+    "Pepsi",
+    "Frito-Lay"
+   ],
+   "url": [
+    "pepsico"
+   ],
+   "exclude": [
+    "Pepsi (Center|Arena)"
+   ]
+  },
+  {
+   "company": "cik-104169",
+   "ticker": "WMT",
+   "names": [
+    "Walmart",
+    "Wal-Mart",
+    "WMT",
+    "Doug McMillon"
+   ],
+   "url": [
+    "walmart"
+   ],
+   "exclude": [
+    "\\b(at|outside|near|in|behind|from|inside) (a|the|an|local|two|several)?\\s?[\\w' ]{0,25}(Walmart|Wal-Mart)\\b(?! (Inc|Foundation|stock|shares|earnings|sales))",
+    "Walmart (parking|store) lot",
+    "Walmarts\\b"
+   ]
+  },
+  {
+   "company": "cik-909832",
+   "ticker": "COST",
+   "names": [
+    "Costco"
+   ],
+   "url": [
+    "costco"
+   ],
+   "exclude": [
+    "\\b(at|outside|near|in|behind|from|inside) (a|the|an|local|two|several)?\\s?[\\w' ]{0,25}Costco\\b(?! (Inc|stock|shares|earnings|sales))",
+    "Costco (parking|store) lot"
+   ]
+  },
+  {
+   "company": "cik-63908",
+   "ticker": "MCD",
+   "names": [
+    "McDonald's",
+    "McDonalds"
+   ],
+   "url": [
+    "mcdonalds",
+    "mcdonald-s"
+   ],
+   "exclude": [
+    "Ronald McDonald House",
+    "\\b(at|outside|near|in|behind|from|inside) (a|the|an|local|two|several)?\\s?[\\w' ]{0,25}McDonald['’]?s\\b(?! (Corp|stock|shares|earnings|sales|franchis))",
+    "Old McDonald"
+   ]
+  },
+  {
+   "company": "cik-320187",
+   "ticker": "NKE",
+   "names": [
+    "Nike",
+    "NKE"
+   ],
+   "url": [
+    "nike-inc"
+   ],
+   "exclude": [
+    "Nike (missile|Ajax|Hercules)",
+    "goddess"
+   ]
+  },
+  {
+   "company": "cik-78003",
+   "ticker": "PFE",
+   "names": [
+    "Pfizer",
+    "PFE",
+    "Albert Bourla",
+    "Paxlovid",
+    "Comirnaty"
+   ],
+   "url": [
+    "pfizer"
+   ]
+  },
+  {
+   "company": "cik-310158",
+   "ticker": "MRK",
+   "names": [
+    "Merck",
+    "MRK",
+    "Keytruda",
+    "Merck Sharp & Dohme",
+    "Gardasil"
+   ],
+   "ambiguous": [
+    "MSD"
+   ],
+   "context": [
+    "pharma",
+    "drug",
+    "vaccine",
+    "Keytruda",
+    "Dohme",
+    "trial",
+    "FDA",
+    "cancer",
+    "Merck",
+    "medicine",
+    "oncology",
+    "Gardasil"
+   ],
+   "url": [
+    "merck-co"
+   ],
+   "exclude": [
+    "Merck KGaA",
+    "Merck Group",
+    "Darmstadt",
+    "EMD Serono",
+    "Merck Animal Health(?! (US|USA))",
+    "Marjory Stoneman"
+   ]
+  },
+  {
+   "company": "cik-731766",
+   "ticker": "UNH",
+   "names": [
+    "UnitedHealth",
+    "UnitedHealthcare",
+    "United Health Group",
+    "UnitedHealth Group",
+    "UNH",
+    "Optum",
+    "Andrew Witty"
+   ],
+   "url": [
+    "unitedhealth",
+    "united-health"
+   ]
+  },
+  {
+   "company": "cik-773840",
+   "ticker": "HON",
+   "names": [
+    "Honeywell"
+   ],
+   "url": [
+    "honeywell"
+   ]
+  },
+  {
+   "company": "cik-100885",
+   "ticker": "UNP",
+   "names": [
+    "Union Pacific",
+    "UNP"
+   ],
+   "url": [
+    "union-pacific"
+   ]
+  },
+  {
+   "company": "cik-12927",
+   "ticker": "BA",
+   "names": [
+    "Boeing",
+    "737 MAX",
+    "737 Max"
+   ],
+   "url": [
+    "boeing"
+   ]
+  },
+  {
+   "company": "cik-732712",
+   "ticker": "VZ",
+   "names": [
+    "Verizon"
+   ],
+   "url": [
+    "verizon"
+   ],
+   "exclude": [
+    "Verizon (Center|Arena|Amphitheat\\w*|Theat\\w*|Hall)",
+    "\\b(at|outside|near|in|behind|from|inside) (a|the|an|local)?\\s?[\\w' ]{0,25}Verizon (store|Wireless store)"
+   ]
+  },
+  {
+   "company": "cik-1001039",
+   "ticker": "DIS",
+   "names": [
+    "Disney",
+    "Walt Disney",
+    "Bob Iger",
+    "Bob Chapek"
+   ],
+   "url": [
+    "disney"
+   ]
+  }
+ ]
+}
