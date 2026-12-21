@@ -1,9 +1,10 @@
 import json
 import sqlite3
 
+import numpy as np
 import pytest
 
-from qepred.encoding import Encoder
+from qepred.encoding import Embedding, Encoder, text_id
 from tests.fixtures.synthetic import encoder_info, generate
 
 
@@ -53,3 +54,72 @@ def test_gate_and_cache_identity(archive):
     assert threshold.versions["encoder.json"] != base.versions["encoder.json"]
     revised = later | {"embedding": later["embedding"] | {"revision": "other"}}
     assert load(archive, revised).identity != base.identity
+
+
+def test_float64_blobs_and_legacy_json_rows(archive):
+    encoder = Encoder(archive, sqlite3.connect(":memory:"))
+    expected = Embedding.model_validate_json(
+        (archive / "article_embeddings.jsonl").read_text().splitlines()[0]
+    )
+    stored = encoder.cached(expected.text_sha256)
+    assert stored == expected  # float64 blobs are lossless
+    encoder.db.execute("DELETE FROM article_vectors WHERE digest=?", (expected.text_sha256,))
+    assert encoder.cached(expected.text_sha256) is None
+    assert expected.text_sha256 not in encoder.cached_digests()
+    encoder.db.execute(
+        "INSERT INTO article_embeddings VALUES(?,?,?)",
+        (encoder.identity, expected.text_sha256, expected.model_dump_json()),
+    )
+    assert encoder.cached(expected.text_sha256) == expected
+    assert expected.text_sha256 in encoder.cached_digests()
+
+
+VOCAB = {"[UNK]": 0, "Acme": 1, "beats": 2, "misses": 3, "raises": 4, "cuts": 5, "outlook": 6}
+
+
+def local_encoder(folder, tokens):
+    """Token-dependent fixture graphs; [PAD] is id 7, whose row is nonzero."""
+    from pathlib import Path
+    from shutil import copyfile
+
+    fixtures = Path(__file__).parent / "fixtures"
+    for name, graph in (("embedding", "hidden.onnx"), ("sentiment", "logits.onnx")):
+        (folder / name).mkdir(parents=True)
+        tokenizer = tokens.Tokenizer(
+            tokens.models.WordLevel(vocab=VOCAB | {"[PAD]": 7}, unk_token="[UNK]")
+        )
+        tokenizer.pre_tokenizer = tokens.pre_tokenizers.Whitespace()
+        tokenizer.save(str(folder / name / "tokenizer.json"))
+        copyfile(fixtures / graph, folder / name / "model.onnx")
+    (folder / "encoder.json").write_text(json.dumps(encoder_info(3)))
+
+
+TABLE = np.arange(1, 25).reshape(8, 3) / 10  # tests/fixtures/make_onnx.py
+
+
+def reference(text):
+    """Unpadded mean of token vectors; sentiment from the summed logits."""
+    rows = TABLE[[VOCAB.get(word, 0) for word in text.split()]]
+    logits = rows.sum(axis=0)
+    probabilities = np.exp(logits - logits.max()) / np.exp(logits - logits.max()).sum()
+    return rows.mean(axis=0), probabilities[0] - probabilities[1]
+
+
+TEXTS = ["Acme", "Acme beats and raises outlook", "Acme misses", "Acme cuts outlook again"]
+
+
+def test_batches_match_single_texts(tmp_path):
+    tokens = pytest.importorskip("tokenizers")
+    pytest.importorskip("onnxruntime")
+    local_encoder(tmp_path, tokens)
+    encoder = Encoder(tmp_path, sqlite3.connect(":memory:"), threads=1)
+    assert encoder.embedding.pad == 7
+    batched = encoder.compute(TEXTS)
+    for text, item in zip(TEXTS, batched, strict=True):
+        vector, sentiment = reference(text)
+        assert item.text_sha256 == text_id(text)
+        np.testing.assert_allclose(item.vector, vector, atol=1e-6)
+        assert item.sentiment == pytest.approx(sentiment, abs=1e-6)
+        single = encoder.compute([text])[0]
+        np.testing.assert_allclose(single.vector, item.vector, atol=1e-6)
+        assert single.sentiment == pytest.approx(item.sentiment, abs=1e-6)

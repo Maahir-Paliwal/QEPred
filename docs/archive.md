@@ -134,8 +134,10 @@ The first embedding output must be [batch, dimension] or [batch, tokens, dimensi
 The latter is mean pooled. The first sentiment output must be [batch, classes]
 logits. Check class indices against the model. Inputs are truncated to 256 tokens.
 Run with `uv run --locked --extra encoder python -m qepred ...`.
-The local SQLite table `article_embeddings` caches each text by content and
-versioned encoder configuration. Missing required encodings stop the run.
+The local SQLite cache keys each text by content and versioned encoder configuration.
+Table `article_vectors` stores the vector as little-endian float64 bytes beside the
+sentiment; rows in the older JSON table `article_embeddings` are still read, with the same
+values. Missing required encodings stop the run.
 
 ### Local encoder for the approved models
 
@@ -163,8 +165,30 @@ uv run --locked --extra encoder --with torch --with transformers --with onnx \
 - The export compares ONNX with PyTorch on sample texts from 3 to 256 tokens. On the
   approved commits the largest differences were 5e-5 (embeddings) and 4e-6 (logits).
 - Inference uses ONNX Runtime's CPU provider, which runs natively on Apple Silicon. It does
-  not use MPS. On an M3 Pro both models together encoded about 12 disclosure headlines with
-  summaries per second, one text at a time. Results are cached, so each text is encoded once.
+  not use MPS. Texts are right-padded into batches; the embedding mean covers only tokens in
+  the attention mask, so it equals the unpadded mean and the cache identity is unchanged. On
+  two samples of about 380 real GDELT and disclosure headlines (6–141 tokens), batches of
+  16–128 differed from one text at a time by at most 8.0e-6 (embeddings) and 2.7e-6
+  (sentiment).
+
+### Precompute the cache
+
+Encode every article once before a run, so the runner only reads the cache:
+
+```sh
+uv run --locked --extra encoder python -m qepred.precompute data/models/encoder-v0 \
+  data/embeddings.sqlite data/raw/gdelt/news_articles.jsonl \
+  data/raw/disclosures/news_articles.jsonl --workers 5 --threads 2
+```
+
+It parses every line as an `Article` (an invalid line stops it), encodes each distinct text
+missing under the encoder's identity, shortest first, and commits every 4096 texts.
+Rerunning skips cached texts, so an interrupted run resumes. On an M3 Pro (5 performance and
+6 efficiency cores) with GDELT headlines (median 19 tokens): one text at a time ran at about
+27 texts per second; one process with batches of 16 at about 34; 5 processes of 2 ONNX
+threads each at about 45, using about 1 GB of memory per process. Larger batches and more
+threads per process were slower. Batch composition changes results only at float-rounding
+level (about 1e-6), below the export's ONNX-versus-PyTorch differences.
 
 ## Assemble from the free collectors
 

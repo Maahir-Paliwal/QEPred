@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
 from datetime import datetime
 from importlib import import_module
 from importlib.metadata import version
@@ -13,6 +14,8 @@ import numpy as np
 from pydantic import Field
 
 from .contracts import Article, Record, Timestamp
+
+Array = np.ndarray[Any, np.dtype[np.float64]]
 
 
 def checksum(path: Path) -> str:
@@ -77,35 +80,58 @@ def read_info(raw: bytes) -> EncoderInfo:
 
 
 class Network:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, threads: int = 0):
         self.tokenizer = import_module("tokenizers").Tokenizer.from_file(
             str(path / "tokenizer.json")
         )
-        self.tokenizer.no_padding()  # one article per call, no padding in the mean
+        self.tokenizer.no_padding()  # batches are padded explicitly and masked
         self.tokenizer.enable_truncation(max_length=256)
-        self.model = import_module("onnxruntime").InferenceSession(
-            str(path / "model.onnx"), providers=["CPUExecutionProvider"]
+        self.pad = self.tokenizer.token_to_id("[PAD]") or 0
+        runtime = import_module("onnxruntime")
+        options = runtime.SessionOptions()
+        options.intra_op_num_threads = threads  # 0 lets ONNX Runtime choose
+        self.model = runtime.InferenceSession(
+            str(path / "model.onnx"), options, providers=["CPUExecutionProvider"]
         )
 
     def predict(self, text: str) -> np.ndarray[Any, np.dtype[np.float64]]:
-        tokens = self.tokenizer.encode(text)
+        """First output for one unpadded text, without the batch axis."""
+        output, _ = self.predict_batch([text])
+        return np.asarray(output[0])
+
+    def predict_batch(self, texts: Sequence[str]) -> tuple[Array, Array]:
+        """First output for right-padded texts, and the attention mask that marks real tokens."""
+        encodings = self.tokenizer.encode_batch(list(texts))
+        shape = (len(encodings), max(len(e.ids) for e in encodings))
         inputs = {
-            "input_ids": [tokens.ids],
-            "attention_mask": [tokens.attention_mask],
-            "token_type_ids": [tokens.type_ids],
+            "input_ids": np.full(shape, self.pad, dtype=np.int64),
+            "attention_mask": np.zeros(shape, dtype=np.int64),
+            "token_type_ids": np.zeros(shape, dtype=np.int64),
         }
-        feed = {i.name: np.asarray(inputs[i.name], dtype=np.int64) for i in self.model.get_inputs()}
-        return np.asarray(self.model.run(None, feed)[0][0], dtype=np.float64)
+        for row, e in enumerate(encodings):
+            inputs["input_ids"][row, : len(e.ids)] = e.ids
+            inputs["attention_mask"][row, : len(e.ids)] = e.attention_mask
+            inputs["token_type_ids"][row, : len(e.ids)] = e.type_ids
+        feed = {i.name: inputs[i.name] for i in self.model.get_inputs()}
+        output = np.asarray(self.model.run(None, feed)[0], dtype=np.float64)
+        return output, inputs["attention_mask"].astype(np.float64)
 
 
 class Encoder:
-    """The cache identity covers weights, tokenizer, pooling, text and sentiment."""
+    """The cache identity covers weights, tokenizer, pooling, text and sentiment.
 
-    def __init__(self, path: Path, connection: sqlite3.Connection):
+    Encodings are stored as float64 blobs in `article_vectors`. Rows in the older JSON
+    table `article_embeddings` are still read; both hold the same values.
+    """
+
+    def __init__(self, path: Path, connection: sqlite3.Connection, threads: int = 0):
         self.info = read_info((path / "encoder.json").read_bytes())
         self.db = connection
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS article_embeddings (encoder TEXT, digest TEXT, value TEXT, PRIMARY KEY(encoder,digest))"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS article_vectors (encoder TEXT, digest TEXT, sentiment REAL, vector BLOB, PRIMARY KEY(encoder,digest))"
         )
         file = path / "article_embeddings.jsonl"
         self.precomputed = file.exists()
@@ -122,6 +148,7 @@ class Encoder:
             ]
         )
         self.versions = {str(p.relative_to(path)): checksum(p) for p in files}
+        # Padded batches match one-at-a-time inference (masked mean), so the string is kept.
         self.versions["preprocessing"] = "headline-newline-summary-v2-unpadded-mean256"
         if not self.precomputed:
             self.versions.update({name: version(name) for name in ("onnxruntime", "tokenizers")})
@@ -141,43 +168,76 @@ class Encoder:
                     self.save(item)
             self.db.commit()
         else:
-            self.embedding = Network(path / "embedding")
-            self.sentiment = Network(path / "sentiment")
+            self.embedding = Network(path / "embedding", threads)
+            self.sentiment = Network(path / "sentiment", threads)
 
     def save(self, item: Embedding) -> None:
         if len(item.vector) != self.info.dimensions or not any(item.vector):
             raise ValueError(f"invalid vector {item.text_sha256}")
         self.db.execute(
-            "INSERT OR REPLACE INTO article_embeddings VALUES(?,?,?)",
-            (self.identity, item.text_sha256, item.model_dump_json()),
+            "INSERT OR REPLACE INTO article_vectors VALUES(?,?,?,?)",
+            (
+                self.identity,
+                item.text_sha256,
+                item.sentiment,
+                np.asarray(item.vector, dtype="<f8").tobytes(),
+            ),
         )
+
+    def cached(self, key: str) -> Embedding | None:
+        row = self.db.execute(
+            "SELECT sentiment, vector FROM article_vectors WHERE encoder=? AND digest=?",
+            (self.identity, key),
+        ).fetchone()
+        if row:
+            vector = np.frombuffer(row[1], dtype="<f8").tolist()
+            return Embedding(text_sha256=key, vector=vector, sentiment=row[0])
+        legacy = self.db.execute(
+            "SELECT value FROM article_embeddings WHERE encoder=? AND digest=?",
+            (self.identity, key),
+        ).fetchone()
+        return Embedding.model_validate_json(legacy[0]) if legacy else None
+
+    def cached_digests(self) -> set[str]:
+        """Digests already encoded under this identity, in either table."""
+        query = "SELECT digest FROM {} WHERE encoder=?"
+        return {
+            digest
+            for table in ("article_vectors", "article_embeddings")
+            for (digest,) in self.db.execute(query.format(table), (self.identity,))
+        }
+
+    def compute(self, texts: Sequence[str]) -> list[Embedding]:
+        """Run both models on one batch. Padding is masked out of the mean and softmax."""
+        if self.precomputed:
+            raise ValueError("precomputed encoders cannot compute embeddings")
+        if self.info.positive_index == self.info.negative_index:
+            raise ValueError("invalid sentiment class map")
+        hidden, mask = self.embedding.predict_batch(texts)
+        if hidden.ndim == 3:
+            hidden = (hidden * mask[..., None]).sum(axis=1) / mask.sum(axis=1, keepdims=True)
+        logits, _ = self.sentiment.predict_batch(texts)
+        if hidden.shape[0] != len(texts) or logits.ndim != 2 or logits.shape[0] != len(texts):
+            raise ValueError("invalid embedding or sentiment output shape")
+        probabilities = np.exp(logits - logits.max(axis=1, keepdims=True))
+        probabilities /= probabilities.sum(axis=1, keepdims=True)
+        scores = (
+            probabilities[:, self.info.positive_index] - probabilities[:, self.info.negative_index]
+        )
+        return [
+            Embedding(text_sha256=text_id(text), vector=vector.tolist(), sentiment=float(score))
+            for text, vector, score in zip(texts, hidden, scores, strict=True)
+        ]
 
     def encode(self, article: Article) -> Embedding:
         text = article_text(article)
         key = text_id(text)
-        cached = self.db.execute(
-            "SELECT value FROM article_embeddings WHERE encoder=? AND digest=?",
-            (self.identity, key),
-        ).fetchone()
+        cached = self.cached(key)
         if cached:
-            return Embedding.model_validate_json(cached[0])
+            return cached
         if self.precomputed:
             raise ValueError(f"no precomputed embedding for {article.source_id}, digest {key}")
-        vector = self.embedding.predict(text)
-        if vector.ndim == 2:
-            vector = vector.mean(axis=0)
-        logits = self.sentiment.predict(text)
-        if logits.ndim != 1 or self.info.positive_index == self.info.negative_index:
-            raise ValueError("invalid sentiment output or class map")
-        probabilities = np.exp(logits - logits.max())
-        probabilities /= probabilities.sum()
-        item = Embedding(
-            text_sha256=key,
-            vector=vector.tolist(),
-            sentiment=float(
-                probabilities[self.info.positive_index] - probabilities[self.info.negative_index]
-            ),
-        )
+        item = self.compute([text])[0]
         self.save(item)
         self.db.commit()
         return item
