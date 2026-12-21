@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from .alphavantage import Response
-from .contracts import Basis, Consensus, Count, Record, Timestamp
+from .contracts import Basis, Consensus, Count, Record, Timestamp, quarter_length
 from .secfacts import Period
 from .timing import ET, calendar, session_close
 
@@ -153,7 +153,7 @@ def period(label: date, known: list[Period]) -> tuple[Period | None, str | None]
         return None, "period_unmapped"
     if len(near) > 1:
         return None, "period_ambiguous"
-    if not 75 <= (near[0].end - near[0].start).days <= 105:
+    if not quarter_length((near[0].end - near[0].start).days):
         return None, "period_not_standalone_quarter"
     return near[0], None
 

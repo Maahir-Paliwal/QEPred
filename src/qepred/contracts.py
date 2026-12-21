@@ -15,6 +15,15 @@ Count = Annotated[int, Field(ge=0)]
 type Key = tuple[str, int]
 
 
+def quarter_length(days: int) -> bool:
+    """Elapsed days of a standalone fiscal quarter: 12 to 17 weeks, or about three months.
+
+    PepsiCo and Costco report three 12-week quarters and a 16-week fourth, 17 weeks in
+    53-week years.
+    """
+    return 75 <= days <= 120
+
+
 class Record(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -71,7 +80,7 @@ class Quarter(Source):
 
     @model_validator(mode="after")
     def duration(self) -> Self:
-        if not 75 <= (self.period_end - self.period_start).days <= 105:
+        if not quarter_length((self.period_end - self.period_start).days):
             raise ValueError("expected a standalone fiscal quarter")
         return self
 

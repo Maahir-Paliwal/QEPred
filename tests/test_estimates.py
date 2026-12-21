@@ -88,6 +88,24 @@ def test_month_end_labels_map_to_fiscal_quarters():
     assert period(date(2025, 4, 30), twins) == (None, "period_ambiguous")
 
 
+def test_sixteen_week_fourth_quarter_maps():
+    # A Costco-style year: three 12-week quarters, then 16 weeks (17 in a 53-week year).
+    q4 = Period(
+        fiscal_year=2025,
+        fiscal_quarter=4,
+        start=date(2025, 5, 12),
+        end=date(2025, 8, 31),
+        accession="k",
+        filed=date(2025, 10, 8),
+        eps_diluted=None,
+    )
+    assert period(date(2025, 8, 31), [q4]) == (q4, None)
+    longer = q4.model_copy(update={"start": date(2025, 5, 5)})  # 118 days, 17 weeks
+    assert period(date(2025, 8, 31), [longer]) == (longer, None)
+    four_months = q4.model_copy(update={"start": date(2025, 4, 30)})
+    assert period(date(2025, 8, 31), [four_months]) == (None, "period_not_standalone_quarter")
+
+
 ROW = {
     "date": "2025-04-30",
     "horizon": "fiscal quarter",

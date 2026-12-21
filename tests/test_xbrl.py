@@ -223,3 +223,23 @@ def test_fiscal_years_follow_the_year_end_month():
     september = Calendar.of([fact(date(2019, 9, 29), date(2020, 9, 26))])
     assert september.label(date(2020, 6, 28), date(2020, 9, 26)) == (2020, 4)
     assert september.label(date(2019, 11, 1), date(2020, 1, 31)) is None  # not aligned
+
+
+def test_sixteen_week_fourth_quarter_is_derived():
+    # Costco-style 52-week year: three 12-week quarters, then 16 weeks.
+    q1, q2, q3 = (
+        ("2018-09-03", "2018-11-25"),
+        ("2018-11-26", "2019-02-17"),
+        ("2019-02-18", "2019-05-12"),
+    )
+    start, year = "2018-09-03", ("2018-09-03", "2019-09-01")
+    revenue = [
+        row(q1, 100 * M, "q1"),
+        row(q2, 100 * M, "q2"),
+        row((start, q2[1]), 200 * M, "q2"),
+        row(q3, 100 * M, "q3"),
+        row((start, q3[1]), 300 * M, "q3"),
+        row(year, 450 * M, "k1"),
+    ]
+    q4 = quarter(build({"Revenues": revenue}).original, year[1])
+    assert (q4.fiscal_quarter, q4.period_start, q4.revenue) == (4, date(2019, 5, 13), 150 * M)

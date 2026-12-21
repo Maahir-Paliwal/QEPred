@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import Field
 
-from .contracts import Record
+from .contracts import Record, quarter_length
 from .wayback import Client
 
 FACTS = "https://data.sec.gov/api/xbrl/companyfacts"
@@ -60,7 +60,7 @@ def periods(facts: dict[str, Any]) -> list[Period]:
     years: dict[int, dict[str, Any]] = {}
     q4_eps: dict[str, float] = {}
     for r in own:
-        if r["form"] == "10-Q" and 75 <= days(r) <= 105 and r.get("fp") in ("Q1", "Q2", "Q3"):
+        if r["form"] == "10-Q" and quarter_length(days(r)) and r.get("fp") in ("Q1", "Q2", "Q3"):
             key = (int(r["fy"]), int(r["fp"][1]))
             found.setdefault(
                 key,
@@ -76,7 +76,7 @@ def periods(facts: dict[str, Any]) -> list[Period]:
             )
         elif r["form"] == "10-K" and 350 <= days(r) <= 380 and r.get("fp") == "FY":
             years.setdefault(int(r["fy"]), r)
-        elif r["form"] == "10-K" and 75 <= days(r) <= 105:
+        elif r["form"] == "10-K" and quarter_length(days(r)):
             q4_eps.setdefault(r["accn"], float(r["val"]))
     for fy, annual in years.items():
         q1, q3 = found.get((fy, 1)), found.get((fy, 3))

@@ -63,7 +63,8 @@ Ensure adjustment methodologies match across sources. Use a documented identifie
 for the split vintage. The pipeline requires matching basis fields and fiscal periods.
 Normalize units and standalone quarters upstream, with provenance. Only subtract
 cumulative periods of compatible vintages, using the later availability time.
-The duration check accepts 75–105 elapsed days. Stub periods require review.
+The duration check accepts 75–120 elapsed days, which admits the 16- and 17-week
+fourth quarters of PepsiCo and Costco. Stub periods require review.
 Never apply today's split factors or convert adjusted earnings to GAAP by assumption.
 
 | File | Additional fields and cardinality |
