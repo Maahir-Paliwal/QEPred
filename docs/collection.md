@@ -85,7 +85,8 @@ always finishes whole companies, in file order.
 - An `Error Message` answer marks the symbol in `failed.json`. Later runs skip it
   unless `--retry-failed` is given. Neither is ever cached.
 - Answers are cached in `data/raw/alphavantage/cache` with their retrieval time. Cached
-  answers cost nothing. `--offline` rebuilds the outputs from the cache alone.
+  answers cost nothing. `--offline` rebuilds the outputs from the cache alone and lists
+  companies without cached answers as pending.
 
 ### Outputs
 
