@@ -1,12 +1,23 @@
+import random
 import sqlite3
 from datetime import timedelta
+from difflib import SequenceMatcher
 
 import pytest
 
 from qepred.archive import Archive
 from qepred.encoding import Embedding, Encoder, article_text
 from qepred.financials import Evidence
-from qepred.news import articles_as_of, cluster, cosine, duplicate, news_features, window
+from qepred.news import (
+    Story,
+    articles_as_of,
+    cluster,
+    cosine,
+    duplicate,
+    may_reach,
+    news_features,
+    window,
+)
 from qepred.timing import Excluded
 from tests.fixtures.synthetic import encoder_info, generate
 
@@ -173,3 +184,31 @@ def test_dedup_source_criterion(data):
     original = story(variant(first, 1, base, "wire"))
     assert duplicate(story(variant(first, 2, tagged, "other")), original, None)
     assert not duplicate(story(variant(first, 2, tagged, "wire")), original, None)
+
+
+def test_ratio_pruning_is_exact(data):
+    """The cheap bounds never reject a pair whose exact ratio reaches the floor."""
+    db, encoder, r = data
+    first = db.articles[r.company][0]
+    embedding = encoder.encode(first)
+    rng = random.Random(0)
+    words = ["acme", "beats", "raises", "outlook", "q3", "profit", "a", "shares", "update"]
+    texts = ["", "a", "acme beats", "acme beats estimates", "acme beats estimate"]
+    texts += [" ".join(rng.choices(words, k=rng.randint(1, 9))) for _ in range(300)]
+    edited = [t[: len(t) // 2] + rng.choice(["", "x", "zz"]) + t[len(t) // 2 + 1 :] for t in texts]
+    pairs = list(zip(texts, edited, strict=True))
+    pairs += list(zip(texts, rng.sample(texts, len(texts)), strict=True))
+    pruned = kept = 0
+    for left, right in pairs:
+        a, b = Story(first, embedding, left), Story(first, embedding, right)
+        exact = SequenceMatcher(None, left, right).ratio()
+        for floor in (0.65, 0.82, 0.9, 0.95):
+            if may_reach(a, b, floor):
+                kept += exact >= floor
+            else:
+                pruned += 1
+                assert exact < floor
+    assert kept > 0
+    assert pruned > 0
+    empty = Story(first, embedding, "")
+    assert may_reach(empty, empty, 1.0)  # two empty headlines have ratio 1.0

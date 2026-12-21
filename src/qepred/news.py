@@ -1,7 +1,8 @@
 """Event-relative thirds with canonical stories and explicit retrieval coverage."""
 
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from statistics import fmean, median, pstdev
@@ -24,6 +25,10 @@ class Story:
     encoding: Embedding
     normalized: str
     syndication_count: int = 1
+    characters: dict[str, int] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.characters = dict(Counter(self.normalized))
 
 
 # Minimum normalized-headline similarity to merge, keyed by same publisher. A publisher
@@ -37,6 +42,27 @@ def cosine(a: list[float], b: list[float]) -> float:
     return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
 
 
+def may_reach(a: Story, b: Story, floor: float) -> bool:
+    """False only if `SequenceMatcher(None, a, b).ratio()` is provably below `floor`.
+
+    Matching blocks pair equal characters, so their total cannot exceed the shorter
+    length or the shared character multiset (difflib's real_quick_ratio and quick_ratio).
+    Both bounds use ratio's own 2.0 * matches / total arithmetic, so the pruning is exact.
+    """
+    total = len(a.normalized) + len(b.normalized)
+    if not total:
+        return True  # ratio() of two empty strings is 1.0
+    if 2.0 * min(len(a.normalized), len(b.normalized)) / total < floor:
+        return False
+    shared = 0
+    counts = b.characters.get
+    for char, count in a.characters.items():
+        other = counts(char)
+        if other:
+            shared += count if count < other else other
+    return 2.0 * shared / total >= floor
+
+
 def duplicate(story: Story, other: Story, threshold: float | None) -> bool:
     """Headline, publisher and, when calibrated for this encoder, embedding similarity.
 
@@ -46,6 +72,11 @@ def duplicate(story: Story, other: Story, threshold: float | None) -> bool:
     if story.normalized and story.normalized == other.normalized:
         return True
     same_source = story.article.publisher == other.article.publisher
+    floor = TEXT_ONLY[same_source]
+    if threshold is not None:
+        floor = min(floor, WITH_EMBEDDING[same_source])
+    if not may_reach(story, other, floor):
+        return False
     similarity = SequenceMatcher(None, story.normalized, other.normalized).ratio()
     if similarity >= TEXT_ONLY[same_source]:
         return True
