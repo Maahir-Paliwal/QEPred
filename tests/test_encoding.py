@@ -4,7 +4,9 @@ import sqlite3
 import numpy as np
 import pytest
 
-from qepred.encoding import Embedding, Encoder, text_id
+from qepred import encoding
+from qepred.archive import Archive
+from qepred.encoding import Embedding, Encoder, Encodings, article_text, text_id
 from tests.fixtures.synthetic import encoder_info, generate
 
 
@@ -72,6 +74,28 @@ def test_float64_blobs_and_legacy_json_rows(archive):
     )
     assert encoder.cached(expected.text_sha256) == expected
     assert expected.text_sha256 in encoder.cached_digests()
+
+
+def test_bulk_lookup_matches_single_lookups(archive, monkeypatch):
+    monkeypatch.setattr(encoding, "LOOKUP_BATCH", 2)  # several batches
+    encoder = Encoder(archive, sqlite3.connect(":memory:"))
+    articles = [a for rows in Archive(archive).articles.values() for a in rows]
+    legacy = encoder.encode(articles[0])
+    encoder.db.execute("DELETE FROM article_vectors WHERE digest=?", (legacy.text_sha256,))
+    encoder.db.execute(
+        "INSERT INTO article_embeddings VALUES(?,?,?)",
+        (encoder.identity, legacy.text_sha256, legacy.model_dump_json()),
+    )
+    found = encoder.encode_all(articles + articles[:3])
+    assert len(articles) > 5 and len(found) == len({article_text(a) for a in articles})
+    encodings = Encodings(encoder, articles)
+    for article in articles:
+        assert encodings.encode(article) == encoder.encode(article)
+    assert found[legacy.text_sha256] == legacy  # read from the legacy JSON table
+    assert encoder.encode_all([]) == {}
+    missing = articles[1].model_copy(update={"summary": "unseen"})
+    with pytest.raises(ValueError, match="no precomputed embedding"):
+        encoder.encode_all([articles[2], missing])
 
 
 VOCAB = {"[UNK]": 0, "Acme": 1, "beats": 2, "misses": 3, "raises": 4, "cuts": 5, "outlook": 6}

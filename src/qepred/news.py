@@ -13,7 +13,7 @@ import numpy as np
 
 from .archive import Archive, as_of
 from .contracts import Article
-from .encoding import Embedding, Encoder
+from .encoding import Embedding, TextEncoder
 from .financials import Evidence, Features
 from .timing import Excluded
 
@@ -97,7 +97,7 @@ def lowest_floor(threshold: float | None) -> float:
     return min(floors)
 
 
-def cluster(articles: list[Article], encoder: Encoder) -> list[Story]:
+def cluster(articles: list[Article], encoder: TextEncoder) -> list[Story]:
     """Merge each article into the latest earlier story within 48 hours it duplicates.
 
     A vectorized shared-character bound, with slack, drops only stories that
@@ -166,7 +166,7 @@ def window(published: datetime, start: datetime, end: datetime) -> str:
 
 
 def news_features(
-    articles: list[Article], start: datetime, end: datetime, encoder: Encoder
+    articles: list[Article], start: datetime, end: datetime, encoder: TextEncoder
 ) -> tuple[Features, Pools, dict[str, int]]:
     stories = cluster(articles, encoder)
     values: Features = {"total_article_count": len(stories)}

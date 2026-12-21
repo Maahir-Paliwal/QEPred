@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 
 from .archive import Archive
 from .contracts import Company, Event, Record, Timestamp
-from .encoding import Encoder
+from .encoding import Encoder, Encodings
 from .financials import Evidence, Features, Policy, Target, estimate, fundamentals, history, labels
 from .market import market_features
 from .news import WINDOWS, Pools, articles_as_of, news_features, window
@@ -104,12 +104,13 @@ def observation(db: Archive, event: Event, encoder: Encoder, policy: Policy) -> 
     market = market_features(db, event.company, previous, evidence)
     groups = dict(consensus=consensus, fundamentals=financial, surprises=surprises, market=market)
     articles = articles_as_of(db, event.company, previous, evidence)
-    values, pools, counts = news_features(articles, previous, at, encoder)
+    encodings = Encodings(encoder, articles)
+    values, pools, counts = news_features(articles, previous, at, encodings)
     news = {"all": News(values, pools)}
     # Recluster restricted inputs. Even a duplicate across thirds can disclose omitted news.
     for name, windows in SUBSETS.items():
         allowed = [a for a in articles if window(a.published, previous, at) in windows]
-        partial, vectors, _ = news_features(allowed, previous, at, encoder)
+        partial, vectors, _ = news_features(allowed, previous, at, encodings)
         news[name] = News(
             {k: v for k, v in partial.items() if k.startswith(windows)},
             {k: v for k, v in vectors.items() if k in windows},
