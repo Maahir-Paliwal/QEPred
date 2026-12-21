@@ -32,6 +32,8 @@ Start with **100–300 large, highly covered US-listed companies**, selected for
 
 The minimum proof of concept is several years of training plus 1–2 untouched test years. Two years total is acceptable only as an explicitly preliminary feasibility study.
 
+The first run uses a smaller free-data universe and is labelled preliminary; Section 14 lists this and every other approved deviation.
+
 ## 3. Targets and forecast reconstruction
 
 For each event, let \(C\) denote consensus at the prediction cutoff and \(A\) the actual result:
@@ -272,3 +274,18 @@ V0 succeeds if news + fundamentals + consensus improve genuinely out-of-sample E
 Proceed to V1 only after convincing news signal, particularly a positive answer to research question 2 and/or 4. Add full point-in-time analyst revision trajectories, filing-text embeddings, earnings-call transcript embeddings, daily temporal news representations, a TCN/temporal model, and an explicit under-incorporated-news representation.
 
 Prioritize consensus revision history in V1: it allows the system to ask whether analysts already incorporated particular information, bringing the experiment closer to the proposed recency-bias mechanism.
+
+## 14. Preliminary free-data run: approved deviations
+
+The first V0 run uses free sources only. Its purpose is to backtest whether the signal exists, not to produce a definitive result. Its reports must be labelled preliminary. Each item below is an approved deviation from the sections cited, or a rule those sections leave open. Every affected record keeps a quality flag or exclusion reason.
+
+| Topic | Rule for this run | Deviates from |
+|---|---|---|
+| Universe | 30 currently listed, non-financial large caps with heavy news and analyst coverage. The 8 pilot companies are AAPL, JNJ, KO, HD, CAT, NFLX, SBUX and LLY. The other 22 are MSFT, AMZN, GOOGL, NVDA, INTC, CSCO, XOM, CVX, PG, PEP, WMT, COST, MCD, NKE, PFE, MRK, UNH, HON, UNP, BA, VZ and DIS. Only listed firms have free consensus history, so the sample is survivorship-biased. | §2 (100–300 companies) |
+| Consensus | Alpha Vantage estimates carry no as-of date. Each one is used as the consensus at the event cutoff and flagged `preliminary` and `undated`. Consensus EPS is on an adjusted basis, so actual EPS and EPS history also come from Alpha Vantage's adjusted reported EPS. Revenue actuals and revenue history come from SEC GAAP filings. | §4 (unverifiable features cannot enter) |
+| News sources | SEC 8-K filings, PR Newswire releases and GDELT headlines from 2019-09-22 14:30 UTC, the first time GDELT records page titles. GDELT's record time is the availability timestamp, and only English headlines are kept. An event whose news windows start before that GDELT date is excluded. A PR Newswire release is available from its last-modified time, so bulk re-dated releases drop out of earlier windows rather than being trusted. | §6 (finance-oriented API preferred), §7 |
+| Text models | Embeddings come from ChronoBERT (`manelalab/chrono-bert-v1-20171231`, training data to 2017-12-31). Sentiment comes from FinBERT (`ProsusAI/finbert`, training data to about 2018-10-11). Each is pinned to a revision. An event is eligible only if every text model's training data ends before its cutoff. This replaces a model release date as the availability test. | §6.3 |
+| Deduplication | Embedding similarity is used only when a duplicate threshold has been calibrated on training data. Until then, duplicates are found by headline similarity, publication timing and publisher. | §6.2 |
+| Release schedule | No free source gives the time each release date was first announced. These companies announce dates weeks ahead, so the schedule is assumed known 7 calendar days before the release, and events are flagged `schedule_assumed`. | §4 (earnings timestamp must be reliable) |
+| Release identification | The release is the 8-K item 2.02 filing matched to Alpha Vantage's reported date. An event is excluded if an earlier item 2.02 filing after quarter end disclosed results first, such as preliminary results. | §4 |
+| Market prices | Alpaca SIP daily bars, stored unadjusted. A trailing window that spans a split is left missing rather than adjusted with later knowledge. | §5 market features |
