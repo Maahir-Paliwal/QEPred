@@ -8,7 +8,7 @@ import pytest
 from qepred.archive import Archive
 from qepred.assemble import Inputs, assemble
 from qepred.collect import ReleaseTime
-from qepred.contracts import Article, Retrieval
+from qepred.contracts import Article, Price, Retrieval
 from qepred.estimates import basis, prediction_cutoff
 from qepred.financials import Evidence
 from qepred.news import articles_as_of
@@ -234,3 +234,25 @@ def test_windows_before_gdelt_coverage_fail(tmp_path, raw):
     (made,) = db.retrievals[COMPANY]
     assert made.error == "window starts before GDELT coverage" and made.article_count is None
     assert summary["news"] == "disclosures and GDELT"
+
+
+def test_prices_keep_universe_and_benchmark(tmp_path, raw):
+    def price(company):
+        return Price(
+            company=company,
+            source="alpaca",
+            source_id=f"{company}/2019-04-22",
+            effective_timestamp=datetime(2019, 4, 22, 21, tzinfo=UTC),
+            retrieval_timestamp=RETRIEVED,
+            session=date(2019, 4, 22),
+            close=50.0,
+            volume=1000,
+            split_basis="unadjusted",
+        ).model_dump_json()
+
+    path = tmp_path / "market_prices.jsonl"
+    jsonl(path, [price(COMPANY), price("SPY"), price("cik-999")])
+    db, summary, audit = build(tmp_path, raw, prices=path)
+    assert sorted(company for company, _ in db.prices) == ["SPY", COMPANY]
+    assert "alpaca" in db.info.providers and summary["prices"] == "supplied"
+    assert [r["company"] for r in audit if r["table"] == "market_prices"] == ["cik-999"]
