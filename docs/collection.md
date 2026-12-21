@@ -291,6 +291,22 @@ Use the output only when `run.json` says `complete` and no row is `failed`.
 - Quarter boundaries in `coverage.jsonl` are 8-K acceptance times, some of them
   provisional, so this is not a substitute for `news_retrievals.jsonl`.
 
+### The 30-company universe
+
+`data/raw/universe_v0_disclosures.json` copies the 8 pilot entries unchanged. Names for
+the other 22 came from about 10 sampled releases per candidate title, then from the
+authors in `rejected.jsonl` after the first full run.
+
+- Accepted: the company, its divisions and wholly owned units (Google Cloud, Honeywell
+  Aerospace, Disney Vacation Club), and joint releases that name it as an issuer.
+- Rejected, as for the pilot: foundations, franchisees (McDonald's Türkiye and regional
+  co-ops), bottlers, joint ventures (Chevron Lummus Global, NikeSKIMS), licensees
+  (Nike Vision), and law firms and other third parties.
+- Amazon and Merck & Co. have no titles. No sampled "Amazon" release was Amazon's, and
+  "Merck" releases come from Merck KGaA. NVIDIA, Costco and UnitedHealth had no release
+  of their own on this wire, and Nike, Intel, Exxon, Chevron, Walmart and Pfizer six or
+  fewer each. Their news is almost all 8-K items.
+
 ## Quarterly financials from SEC XBRL
 
 This collector builds `quarterly_financials` records from SEC company facts. No account or
