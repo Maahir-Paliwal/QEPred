@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 
-from .contracts import Basis, Financial, Record, Timestamp
+from .contracts import Basis, Financial, Record, Timestamp, quarter_length
 from .disclosures import public
 from .timing import ET
 
@@ -241,7 +241,11 @@ def index_filings(
 
 @dataclass(frozen=True)
 class Calendar:
-    """Fiscal years from annual and year-to-date periods, which all start on a fiscal year start."""
+    """Fiscal years from annual and year-to-date periods, which all start on a fiscal year start.
+
+    Only annual reports define fiscal years: some 10-Qs also tag trailing twelve months, which
+    end at a quarter end (Amazon).
+    """
 
     starts: tuple[date, ...]
     ends: dict[date, date]
@@ -252,6 +256,8 @@ class Calendar:
         ends: dict[date, date] = {}
         for f in facts:
             if 340 <= f.days <= 390:
+                if not f.form.startswith("10-K"):
+                    continue
                 ends[f.start] = f.end
                 starts |= {f.start, f.end + DAY}
             elif 150 <= f.days <= 300:
@@ -367,14 +373,14 @@ def quarters(
     candidates: dict[Period, int] = defaultdict(int)
     cumulative: dict[tuple[str, str, date], list[date]] = defaultdict(list)
     for f in ix.facts:
-        if 75 <= f.days <= 105:
+        if quarter_length(f.days):
             candidates[f.start, f.end] += 1
         if FIELDS[f.field].additive:
             cumulative[f.field, f.concept, f.start].append(f.end)
     for (_, _, start), ends in cumulative.items():
         for a in set(ends):
             for b in set(ends):
-                if 75 <= (b - a).days <= 105 and (b - start).days >= 150:
+                if quarter_length((b - a).days) and (b - start).days >= 150:
                     candidates.setdefault((a + DAY, b), 0)
     for period in reference:
         candidates.setdefault(period, 0)

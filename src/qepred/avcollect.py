@@ -60,6 +60,15 @@ def fetch(
     return pending, stop
 
 
+def uncached(client: Client, issuers: list[Issuer], failed: dict[str, str]) -> list[str]:
+    """Companies still missing an answer, which an offline run must not report as complete."""
+    return [
+        i.ticker
+        for i in issuers
+        if i.ticker not in failed and any(client.cached(f, i.ticker) is None for f in FIELDS)
+    ]
+
+
 def sec_context(sec: wayback.Client, cik: int) -> tuple[list[datetime], list[Period]]:
     """Every original 8-K item 2.02 acceptance, and fiscal quarters from company facts."""
     accepted = [f.accepted for f in item_202([f for _, f in filings(sec, cik)])]
@@ -163,7 +172,11 @@ def main() -> None:
     budget = Budget(args.ledger, args.limit)
     key = "" if args.offline else api_key(args.env)
     client = Client(args.cache, budget, key, args.pause)
-    pending, stop = ([], "offline") if args.offline else fetch(client, issuers, failed)
+    stop: str | None = "offline"
+    if args.offline:
+        pending = uncached(client, issuers, failed)
+    else:
+        pending, stop = fetch(client, issuers, failed)
     failed_path.write_text(json.dumps(failed, indent=1))
 
     sec = wayback.Client(args.sec_cache, seconds=3600, pause=1)

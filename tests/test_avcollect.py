@@ -1,8 +1,9 @@
 import json
+from datetime import timedelta
 
-from qepred.avcollect import fetch
+from qepred.avcollect import fetch, uncached
 from qepred.collect import Issuer
-from tests.test_alphavantage import Fake, client
+from tests.test_alphavantage import T0, Clock, Fake, client
 
 
 def issuers(*tickers: str) -> list[Issuer]:
@@ -28,3 +29,20 @@ def test_fetch_records_rejected_symbols_and_continues(tmp_path):
     assert c.cached("EARNINGS", "GOOD") is not None
     fetch(c, issuers("BAD"), failed)
     assert len(c.budget.used()) == 3  # a recorded failure is not retried
+
+
+def test_offline_run_lists_companies_without_answers_as_pending(tmp_path):
+    c = client(tmp_path, Fake())
+    fetch(c, issuers("AAA"), {})
+    c.fetch("EARNINGS", "BBB")  # half a company
+    assert uncached(c, issuers("AAA", "BBB", "CCC", "BAD"), {"BAD": "rejected"}) == ["BBB", "CCC"]
+
+
+def test_next_day_run_resumes_after_cached_companies(tmp_path):
+    clock, fake = Clock(), Fake()
+    c = client(tmp_path, fake, clock=clock, limit=4)
+    assert fetch(c, issuers("AAA", "BBB", "CCC"), {})[0] == ["CCC"]
+    clock.at = T0 + timedelta(hours=24, seconds=1)
+    later = client(tmp_path, fake, clock=clock, limit=4)
+    assert fetch(later, issuers("AAA", "BBB", "CCC"), {}) == ([], None)
+    assert len(fake.urls) == 6 and all("CCC" in u for u in fake.urls[4:])
