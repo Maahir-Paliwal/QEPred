@@ -1,10 +1,12 @@
 """Event-relative thirds with canonical stories and explicit retrieval coverage."""
 
 import re
+from bisect import bisect_left
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
+from functools import cached_property
 from statistics import fmean, median, pstdev
 
 import numpy as np
@@ -25,10 +27,10 @@ class Story:
     encoding: Embedding
     normalized: str
     syndication_count: int = 1
-    characters: dict[str, int] = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self) -> None:
-        self.characters = dict(Counter(self.normalized))
+    @cached_property
+    def characters(self) -> dict[str, int]:
+        return dict(Counter(self.normalized))
 
 
 # Minimum normalized-headline similarity to merge, keyed by same publisher. A publisher
@@ -87,24 +89,49 @@ def duplicate(story: Story, other: Story, threshold: float | None) -> bool:
     )
 
 
+def lowest_floor(threshold: float | None) -> float:
+    """The smallest similarity at which `duplicate` can merge, over both publisher cases."""
+    floors = [*TEXT_ONLY.values()]
+    if threshold is not None:
+        floors += WITH_EMBEDDING.values()
+    return min(floors)
+
+
 def cluster(articles: list[Article], encoder: Encoder) -> list[Story]:
+    """Merge each article into the latest earlier story within 48 hours it duplicates.
+
+    A vectorized shared-character bound, with slack, drops only stories that
+    `duplicate` would reject on its own bound. The rest are checked in the same
+    newest-first order, so the stories are unchanged.
+    """
     threshold = encoder.info.duplicate_threshold
+    floor = lowest_floor(threshold)
+    ordered = sorted(articles, key=lambda a: (a.published, a.source, a.source_id))
+    normalized = [" ".join(re.findall(r"\w+", a.headline.casefold())) for a in ordered]
+    alphabet = {c: i for i, c in enumerate(sorted(set("".join(normalized))))}
+    counts = np.zeros((len(ordered), len(alphabet)), dtype=np.int32)
+    for row, text in enumerate(normalized):
+        for char, count in Counter(text).items():
+            counts[row, alphabet[char]] = count
+    lengths = counts.sum(axis=1)
     stories: list[Story] = []
-    for article in sorted(articles, key=lambda a: (a.published, a.source, a.source_id)):
-        story = Story(
-            article,
-            encoder.encode(article),
-            " ".join(re.findall(r"\w+", article.headline.casefold())),
-        )
-        for earlier in reversed(stories):
-            if article.published - earlier.article.published > WINDOW:
-                stories.append(story)
-                break
+    rows = np.empty(len(ordered), dtype=np.intp)  # article row of each story
+    times: list[datetime] = []  # nondecreasing publication time of each story
+    for row, (article, text) in enumerate(zip(ordered, normalized, strict=True)):
+        story = Story(article, encoder.encode(article), text)
+        first = bisect_left(times, article.published - WINDOW)
+        candidates = rows[first : len(stories)]
+        shared = np.minimum(counts[candidates], counts[row]).sum(axis=1)
+        possible = 2.0 * shared + 1e-9 >= floor * (lengths[candidates] + lengths[row])
+        for index in reversed(np.flatnonzero(possible).tolist()):
+            earlier = stories[first + index]
             if duplicate(story, earlier, threshold):
                 earlier.syndication_count += 1
                 break
         else:
+            rows[len(stories)] = row
             stories.append(story)
+            times.append(article.published)
     return stories
 
 

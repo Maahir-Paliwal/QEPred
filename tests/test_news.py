@@ -1,4 +1,5 @@
 import random
+import re
 import sqlite3
 from datetime import timedelta
 from difflib import SequenceMatcher
@@ -212,3 +213,65 @@ def test_ratio_pruning_is_exact(data):
     assert pruned > 0
     empty = Story(first, embedding, "")
     assert may_reach(empty, empty, 1.0)  # two empty headlines have ratio 1.0
+
+
+class Random:
+    """Fake encoder with a per-headline vector, so the embedding criterion can vary."""
+
+    def __init__(self, base, threshold):
+        self.info = base.info.model_copy(update={"duplicate_threshold": threshold})
+
+    def encode(self, article):
+        slope = (sum(map(ord, article.headline)) % 7) / 20
+        return Embedding(text_sha256="0" * 64, vector=vector(slope), sentiment=0)
+
+
+def reference_cluster(articles, encoder):
+    """The pairwise scan without candidate filtering."""
+    threshold = encoder.info.duplicate_threshold
+    stories = []
+    for article in sorted(articles, key=lambda a: (a.published, a.source, a.source_id)):
+        text = " ".join(re.findall(r"\w+", article.headline.casefold()))
+        story = Story(article, encoder.encode(article), text)
+        for earlier in reversed(stories):
+            if article.published - earlier.article.published > timedelta(hours=48):
+                stories.append(story)
+                break
+            if duplicate(story, earlier, threshold):
+                earlier.syndication_count += 1
+                break
+        else:
+            stories.append(story)
+    return stories
+
+
+@pytest.mark.parametrize("threshold", [None, 0.999])
+def test_filtered_cluster_matches_pairwise_scan(data, threshold):
+    db, base, r = data
+    first = db.articles[r.company][0]
+    rng = random.Random(1)
+    words = ["Acme", "beats", "raises", "outlook", "Q3", "profit", "shares", "UPDATE", "é", "-"]
+    articles = []
+    for i in range(400):
+        headline = " ".join(rng.choices(words, k=rng.randint(0, 6)))
+        if articles and rng.random() < 0.4:  # near-copy of an earlier headline
+            headline = rng.choice(articles).headline + rng.choice(["", "!", " x", "s"])
+        articles.append(
+            first.model_copy(
+                update={
+                    "source_id": f"a{i}",
+                    "headline": headline,
+                    "publisher": rng.choice(["wire", "other", "third"]),
+                    "published": first.published + timedelta(hours=rng.randint(0, 24 * 12)),
+                }
+            )
+        )
+    encoder = Random(base, threshold)
+
+    def summary(stories):
+        return [(s.article.source_id, s.syndication_count) for s in stories]
+
+    expected = summary(reference_cluster(articles, encoder))
+    assert summary(cluster(articles, encoder)) == expected
+    assert any(count > 1 for _, count in expected)
+    assert cluster([], encoder) == []
