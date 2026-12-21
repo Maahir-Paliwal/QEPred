@@ -316,6 +316,8 @@ Vantage output. The 10-Q that first reported a quarter supplies its fiscal year 
 Q4 runs from the day after Q3 to the 10-K year end. A quarter that `secfacts.periods` lacks
 is labelled by the year-end rule and flagged: a fiscal year ending January to May belongs to
 the prior calendar year. On the pilot the rule and the filings agreed on all 459 quarters.
+Fiscal years come from 10-K annual periods only. Amazon's 10-Qs also tag trailing twelve
+months, which once made every Q4 look like a new year and left its revenue underived.
 
 ### Standalone quarters
 

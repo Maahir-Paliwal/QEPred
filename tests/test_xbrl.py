@@ -223,6 +223,20 @@ def test_fiscal_years_follow_the_year_end_month():
     september = Calendar.of([fact(date(2019, 9, 29), date(2020, 9, 26))])
     assert september.label(date(2020, 6, 28), date(2020, 9, 26)) == (2020, 4)
     assert september.label(date(2019, 11, 1), date(2020, 1, 31)) is None  # not aligned
+    trailing = Fact(
+        "revenue",
+        "Revenues",
+        date(2018, 10, 1),
+        date(2019, 9, 30),
+        1.0,
+        "q",
+        "10-Q",
+        date(2019, 10, 25),
+        None,
+        None,
+    )  # twelve months to a Q3, in a 10-Q
+    calendar = Calendar.of([fact(date(2019, 1, 1), date(2019, 12, 31)), trailing])
+    assert calendar.label(date(2019, 10, 1), date(2019, 12, 31)) == (2019, 4)
 
 
 def test_sixteen_week_fourth_quarter_is_derived():

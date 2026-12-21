@@ -241,7 +241,11 @@ def index_filings(
 
 @dataclass(frozen=True)
 class Calendar:
-    """Fiscal years from annual and year-to-date periods, which all start on a fiscal year start."""
+    """Fiscal years from annual and year-to-date periods, which all start on a fiscal year start.
+
+    Only annual reports define fiscal years: some 10-Qs also tag trailing twelve months, which
+    end at a quarter end (Amazon).
+    """
 
     starts: tuple[date, ...]
     ends: dict[date, date]
@@ -252,6 +256,8 @@ class Calendar:
         ends: dict[date, date] = {}
         for f in facts:
             if 340 <= f.days <= 390:
+                if not f.form.startswith("10-K"):
+                    continue
                 ends[f.start] = f.end
                 starts |= {f.start, f.end + DAY}
             elif 150 <= f.days <= 300:
