@@ -25,8 +25,8 @@ On 2026-12-20 the project owner approved these models and the availability rule.
 
 | Role | Model | Training data ends | Licence |
 |---|---|---|---|
-| Financial sentiment | `ProsusAI/finbert`, pinned commit `0bc2ac10dda6` | About 2018-10 (financial data 2013) | CC BY-NC-SA 4.0, non-commercial |
-| Embedding encoder | `manelalab/chrono-bert-v1-20171231` | 2017-12-31 | MIT |
+| Financial sentiment | `ProsusAI/finbert`, pinned commit `0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031` | About 2018-10 (financial data 2013) | CC BY-NC-SA 4.0, non-commercial |
+| Embedding encoder | `manelalab/chrono-bert-v1-20171231`, pinned commit `02bde7f9d3d8c55c1e44d7e3ee071f374a1b9bb4` | 2017-12-31 | MIT |
 
 - **Availability rule:** a frozen model is available for an event when its training data
   ends before the prediction cutoff. Release dates are recorded but do not gate events,
