@@ -15,6 +15,7 @@ from qepred.prices import (
     collect,
     credentials,
     last_complete,
+    normalize,
     reconcile,
 )
 from tests.fixtures import alpaca
@@ -158,3 +159,16 @@ def test_missing_credentials_stop_before_any_request(tmp_path, monkeypatch):
     (tmp_path / ".env").write_text("APCA_API_KEY_ID=id\n")
     with pytest.raises(Stopped, match="APCA_API_SECRET_KEY"):
         credentials(tmp_path / ".env")
+
+
+def test_listed_split_without_a_raw_price_step_is_flagged():
+    bars = [alpaca.bar(date(2020, 8, d), 100.0 + d, 10) for d in (27, 28, 31)]
+    reverse = Split(ticker="X", ex_date=date(2020, 8, 31), ratio=0.5, source="corporate_actions")
+    sessions = [date(2020, 8, d) for d in (27, 28, 31)]
+    retrieved = datetime(2020, 9, 1, tzinfo=UTC)
+    prices, flags = normalize("co-x", "X", retrieved, bars, [reverse], {}, sessions)
+    assert [p.split_basis for p in prices] == ["co-x:raw:0", "co-x:raw:0", "co-x:raw:1"]
+    assert [f.reason for f in flags if f.session == date(2020, 8, 31)] == [
+        "split_not_in_raw_prices",
+        "no_last_minute_bar",
+    ]

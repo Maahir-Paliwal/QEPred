@@ -34,7 +34,7 @@ PROVIDER = "Alpaca market data v2, feed=sip, timeframe=1Day, adjustment=raw"
 BENCHMARK = "SPY"
 MINUTE_TOLERANCE = 0.01  # daily close vs last minute bar
 JUMP = 0.4  # a raw daily move this large without a split suggests a reused ticker
-SPLIT_TOLERANCE = 0.05  # change in raw/adjusted ratio treated as a split
+SPLIT_TOLERANCE = 0.005  # change in raw/adjusted ratio treated as a split (spin-offs ~1%)
 DELAY = timedelta(minutes=16)  # the free plan withholds the latest 15 minutes of SIP data
 PAUSE = 0.5  # seconds between requests: at most 120 a minute, under the free plan's 200
 KEYS = ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY")
@@ -298,6 +298,7 @@ def normalize(
     prices: list[Price] = []
     flags: list[Flag] = []
     split_days = {s.ex_date for s in splits}
+    ratios = {s.ex_date: s.ratio for s in splits}
 
     def flag(day: date | None, action: str, reason: str, detail: str | None = None) -> None:
         flags.append(
@@ -334,6 +335,9 @@ def normalize(
             previous = prices[-1] if prices else None
             if previous and day not in split_days and abs(close / previous.close - 1) > JUMP:
                 flag(day, "flagged", "jump_without_split", f"{previous.close} -> {close}")
+            if previous and day in ratios and abs(previous.close / close / ratios[day] - 1) > JUMP:
+                detail = f"{previous.close} -> {close}, ratio {ratios[day]:g}"
+                flag(day, "flagged", "split_not_in_raw_prices", detail)
             last = minutes.get(day, {}).get(ticker)
             if last is None:
                 flag(day, "flagged", "no_last_minute_bar")
