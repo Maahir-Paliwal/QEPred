@@ -86,13 +86,12 @@ By default the archive also holds `encoder.json` and `article_embeddings.jsonl`.
 Use `--encoder PATH` to read these from a separate directory. `encoder.json`
 describes the embedding and sentiment models separately, including for externally
 encoded text. Example metadata for the approved models follows
-([text models](experiment.md#text-models)). Replace `<pinned commit>` with the
-ChronoBERT commit actually used.
+([text models](experiment.md#text-models)), as written by the export below.
 
 ```json
 {
-  "embedding": {"model":"manelalab/chrono-bert-v1-20171231","revision":"<pinned commit>","license":"MIT","training_data_end":"2017-12-31T23:59:59-05:00","released_at":null},
-  "sentiment": {"model":"ProsusAI/finbert","revision":"0bc2ac10dda6","license":"CC-BY-NC-SA-4.0","training_data_end":"2018-10-11T23:59:59-04:00","released_at":null},
+  "embedding": {"model":"manelalab/chrono-bert-v1-20171231","revision":"02bde7f9d3d8c55c1e44d7e3ee071f374a1b9bb4","license":"MIT","training_data_end":"2017-12-31T23:59:59-05:00","released_at":null},
+  "sentiment": {"model":"ProsusAI/finbert","revision":"0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031","license":"CC-BY-NC-SA-4.0","training_data_end":"2018-10-11T23:59:59-04:00","released_at":null},
   "dimensions":768,"positive_index":0,"negative_index":1,"duplicate_threshold":null
 }
 ```
@@ -136,6 +135,73 @@ logits. Check class indices against the model. Inputs are truncated to 256 token
 Run with `uv run --locked --extra encoder python -m qepred ...`.
 The local SQLite table `article_embeddings` caches each text by content and
 versioned encoder configuration. Missing required encodings stop the run.
+
+### Local encoder for the approved models
+
+[export_encoder.py](../src/qepred/export_encoder.py) converts pinned Hugging Face snapshots
+into this layout. Download each repository's files at the commit into
+`data/models/hf/<name>/<commit>/` and check `model.safetensors` against the LFS SHA-256 the
+Hub lists. The export needs PyTorch and Transformers only once, so they are not project
+dependencies.
+
+```sh
+uv run --locked --extra encoder --with torch --with transformers --with onnx \
+  python -m qepred.export_encoder data/models/hf/chrono-bert-v1-20171231/<commit> \
+  data/models/hf/finbert/<commit> data/models/encoder-v0 \
+  --chronobert-revision <commit> --finbert-revision <commit>
+```
+
+- ChronoBERT is ModernBERT (`model_type: modernbert`, 768 dimensions). The export takes
+  the base model's last hidden state, which `encoding` mean pools over all tokens
+  including `[CLS]` and `[SEP]`, as ModernBERT's own `classifier_pooling: mean` does.
+  ModernBERT has no `token_type_ids` input; `encoding` feeds only inputs a model declares.
+- FinBERT has no `tokenizer.json`; the export saves the fast tokenizer converted from its
+  lowercasing WordPiece vocabulary. `config.json` lists `0 positive, 1 negative, 2
+  neutral`, and the export reads `positive_index` and `negative_index` from it.
+- `duplicate_threshold` stays null until calibrated (spec §14).
+- The export compares ONNX with PyTorch on sample texts from 3 to 256 tokens. On the
+  approved commits the largest differences were 5e-5 (embeddings) and 4e-6 (logits).
+- Inference uses ONNX Runtime's CPU provider, which runs natively on Apple Silicon. It does
+  not use MPS. On an M3 Pro both models together encoded about 12 disclosure headlines with
+  summaries per second, one text at a time. Results are cached, so each text is encoded once.
+
+## Assemble from the free collectors
+
+[assemble.py](../src/qepred/assemble.py) writes an archive from the collector outputs in
+[collection.md](collection.md). It reads only local files and cached SEC filing lists.
+
+```sh
+uv run --locked python -m qepred.assemble --universe data/raw/pilot.json \
+  --out data/archive/v0-pilot-<date> [--prices FILE] [--gdelt DIR] [--sec-financials DIR]
+```
+
+Besides the seven tables and `snapshot.json` it writes `assembly_audit.jsonl`, with every
+exclusion and quality flag per record, and `assembly.json`, with input hashes, counts and
+reason totals. Records carry no flag field, so the audit is where the §14 flags live.
+
+| Table | Rule |
+|---|---|
+| `companies` | Universe issuers with Alpha Vantage, SEC and sector data. Sectors come from a hand-maintained GICS map. Megacap means the four largest by market capitalisation at 2019-12-31 (AAPL, MSFT, AMZN, GOOGL). Records are dated `--universe-as-of` (default 2018-01-01) so that the runner accepts the universe; membership was in fact chosen in 2026 (survivorship-biased, §14). |
+| `earnings_events` | One per Alpha Vantage reported quarter mapped to an SEC period. `earnings_timestamp` is the 8-K item 2.02 acceptance that `collect.releases` matches to the provider date. Excluded: provisional releases, `earlier_item_202_filing`, and any provider time that disagrees with the filing, including releases during the session. `schedule_known_at` is midnight ET seven days before the release date (`schedule_assumed`). EPS is provider adjusted EPS; revenue is the original SEC vintage. The record is effective once both are public, usually at the 10-Q or 10-K. |
+| `quarterly_financials` | Every SEC vintage with the quarter's provider EPS, effective at the later of the filing and the release. `diluted_shares` is null because as-filed share counts and provider EPS can sit on different split bases. |
+| `consensus_snapshots` | The Alpha Vantage records for kept events, flagged preliminary and undated. |
+| `market_prices` | Copied from `--prices`, `Price` records for universe companies and `SPY`. Without it, market features are missing. |
+| `news_articles` | Disclosures plus optional GDELT `Article` records. A version modified after the cutoff of the event window it was published in is dropped and audited (§14). |
+| `news_retrievals` | One receipt per event with a kept previous event, from that release to the cutoff. It fails when the disclosures collection or the GDELT receipts do not cover the whole window, so such events are excluded. `article_count` counts distinct article IDs left in the window, as `news.articles_as_of` does. |
+
+**Split basis.** Alpha Vantage `EARNINGS` restates EPS for later splits, but
+`EARNINGS_ESTIMATES` keeps each quarter's own share basis: Netflix consensus is ten times
+its restated EPS before the 2025 split, and Apple four times before 2020. The assembler
+multiplies provider EPS by the ratio of the company's latest SEC split epoch to the
+quarter's, recovering EPS as reported, and labels events, financials and consensus with the
+quarter's SEC `split_basis`. Quarters across a split then have different bases, so up to
+four events after a split lose their history and are excluded.
+
+The archive is built for `buffer_minutes: 5`, the cutoff at which Alpha Vantage consensus is
+assumed effective and news receipts end. With GDELT, each receipt must cover the window with
+successful GDELT receipts whose `article_count` equals the GDELT articles in their own
+interval. Windows that start before the first GDELT receipt fail, which excludes events
+before 2019-09-22 (§14). Without GDELT the news is company disclosures only.
 
 ## Duplicate detection
 

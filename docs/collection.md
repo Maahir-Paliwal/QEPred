@@ -115,8 +115,10 @@ average is not zero.
 - **EPS basis.** Provider EPS is adjusted (street) EPS. The basis is recorded as
   `adjusted` and diluted. Revenue is recorded as GAAP total revenue. See the evidence
   below. Never compare these values with SEC GAAP EPS as if the bases matched.
-- **Split basis.** Provider values appear restated for later splits, so `split_basis`
-  is `alphavantage-<retrieval date>`. It will not match as-filed SEC per-share values.
+- **Split basis.** `EARNINGS` EPS is restated for later splits, but `EARNINGS_ESTIMATES`
+  values are not: they keep each quarter's own share basis. The collector still labels
+  consensus `alphavantage-<retrieval date>`. The [assembler](archive.md#assemble-from-the-free-collectors)
+  relabels it with the quarter's as-filed SEC basis and converts reported EPS to match.
 - **Availability.** Estimates have no date. Each consensus record is assumed effective
   at its event's prediction cutoff, and `estimates.jsonl` repeats that time as
   `assumed_effective`. This makes the record usable only at that cutoff. The
