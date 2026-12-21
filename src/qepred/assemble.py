@@ -687,6 +687,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True, help="new archive directory")
     parser.add_argument("--raw", type=Path, default=Path("data/raw"))
     parser.add_argument("--sec-financials", type=Path, help="default RAW/sec_financials")
+    parser.add_argument("--disclosures", type=Path, help="default RAW/disclosures")
     parser.add_argument("--prices", type=Path, help="market_prices.jsonl of Price records")
     parser.add_argument("--gdelt", type=Path, help="directory of GDELT Article and Retrieval")
     parser.add_argument("--since", type=date.fromisoformat, default=date(2015, 1, 1))
@@ -701,7 +702,7 @@ def main() -> None:
     inputs = Inputs(
         alphavantage=raw / "alphavantage",
         sec_financials=args.sec_financials or raw / "sec_financials",
-        disclosures=raw / "disclosures",
+        disclosures=args.disclosures or raw / "disclosures",
         sec_cache=raw / "sec",
         prices=args.prices,
         gdelt=args.gdelt,
