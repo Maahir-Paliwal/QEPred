@@ -8,7 +8,7 @@ from datetime import datetime
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 from pydantic import Field
@@ -16,6 +16,7 @@ from pydantic import Field
 from .contracts import Article, Record, Timestamp
 
 Array = np.ndarray[Any, np.dtype[np.float64]]
+LOOKUP_BATCH = 500  # digests per bulk cache query, under SQLite's variable limit
 
 
 def checksum(path: Path) -> str:
@@ -198,6 +199,25 @@ class Encoder:
         ).fetchone()
         return Embedding.model_validate_json(legacy[0]) if legacy else None
 
+    def encode_all(self, articles: Sequence[Article]) -> dict[str, Embedding]:
+        """Encodings keyed by text digest. Blob rows are read in bulk; others use `encode`."""
+        keys = list(dict.fromkeys(text_id(article_text(a)) for a in articles))
+        found: dict[str, Embedding] = {}
+        for start in range(0, len(keys), LOOKUP_BATCH):
+            batch = keys[start : start + LOOKUP_BATCH]
+            query = (
+                "SELECT digest, sentiment, vector FROM article_vectors "
+                f"WHERE encoder=? AND digest IN ({','.join('?' * len(batch))})"
+            )
+            for key, sentiment, blob in self.db.execute(query, (self.identity, *batch)):
+                vector = np.frombuffer(blob, dtype="<f8").tolist()
+                found[key] = Embedding(text_sha256=key, vector=vector, sentiment=sentiment)
+        for article in articles:
+            key = text_id(article_text(article))
+            if key not in found:
+                found[key] = self.encode(article)  # legacy rows, inference or missing error
+        return found
+
     def cached_digests(self) -> set[str]:
         """Digests already encoded under this identity, in either table."""
         query = "SELECT digest FROM {} WHERE encoder=?"
@@ -241,3 +261,20 @@ class Encoder:
         self.save(item)
         self.db.commit()
         return item
+
+
+class TextEncoder(Protocol):
+    info: EncoderInfo
+
+    def encode(self, article: Article) -> Embedding: ...
+
+
+class Encodings:
+    """One event's encodings, read once and shared by each reclustering of its articles."""
+
+    def __init__(self, encoder: Encoder, articles: Sequence[Article]):
+        self.info = encoder.info
+        self.items = encoder.encode_all(articles)
+
+    def encode(self, article: Article) -> Embedding:
+        return self.items[text_id(article_text(article))]
