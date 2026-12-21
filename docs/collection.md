@@ -270,6 +270,90 @@ Use the output only when `run.json` says `complete` and no row is `failed`.
 - Quarter boundaries in `coverage.jsonl` are 8-K acceptance times, some of them
   provisional, so this is not a substitute for `news_retrievals.jsonl`.
 
+## GDELT headlines
+
+This collector takes page titles that name a company from the GDELT 2 knowledge graph
+on BigQuery (`gdelt-bq.gdeltv2.gkg_partitioned`). The rules are simple by design, for
+a preliminary backtest. Queries run only in the project named by
+`GOOGLE_CLOUD_PROJECT` in the git-ignored `.env`, through the `bq` CLI.
+
+```sh
+CONFIG=data/raw/gdelt/universe_v0_gdelt.json
+uv run --locked python -m qepred.gdelt $CONFIG data/raw/gdelt extract --end 2026-12-22
+uv run --locked python -m qepred.gdelt $CONFIG data/raw/gdelt download
+uv run --locked python -m qepred.gdelt $CONFIG data/raw/gdelt build
+```
+
+- `extract` runs the one wide scan. It dry-runs the query, refuses to pass
+  `--budget-gb` (default 550) over everything in `ledger.jsonl`, sets
+  `--maximum_bytes_billed`, and logs the bytes billed. Matching rows go to the table
+  `gdelt.titles_v1`. Only four columns are read, and partitions are pruned to
+  2019-09-22 onwards. Do not rerun it to change rules; rebuild offline instead.
+- `download` pages that table into `rows/` with `bq head`, which bills no query bytes.
+- `build` rewrites the outputs from `rows/` alone. It refuses a config that names
+  something the stored `extraction.sql` could not have found. Narrowing is allowed.
+
+The config lists each company's title `names`, `ambiguous` names that count only with a
+`context` word, `url` tokens for the last path segment, and `exclude` phrases. Names
+match case-sensitively as whole words. Its `publishers` list sets the sites kept.
+
+| Output | Content |
+| --- | --- |
+| `news_articles.jsonl` | `Article` records: `source` `gdelt`, the page title as `headline`, the domain as `publisher`, no summary |
+| `news_retrievals.jsonl` | One `Retrieval` per company for the whole extraction interval |
+| `rejected.jsonl` | Rows from listed publishers that were not used, with the reason and company if one matched |
+| `run.json` | Config and page hashes, extraction job, interval, English share, totals, reasons and articles per quarter |
+| `extraction.sql`, `extraction.json`, `ledger.jsonl` | The scan, its job and the bytes of every query |
+
+### Rules
+
+- **Timing.** GDELT's record time is both `published` and `effective_timestamp`. It
+  trails publication by a median of one to two hours. A date in the URL can move the
+  time later, to that day's midnight UTC, never earlier. A URL date more than a day
+  after the record is rejected.
+- **Publishers.** Only 120 listed domains are kept: major English general, business and
+  finance outlets, and trade press for the universe's industries. Aggregators, wire
+  services (already a separate source), gadget, entertainment and local sites are left
+  out. They supplied 10.2 million of the 11.1 million extracted rows. That many
+  headlines are too many to cluster and encode, and noisier.
+- **Language and spam.** A title is English if at least 97% of its letters are ASCII
+  and foreign function words do not match or outnumber English ones. Known
+  stock-holding bot sites, holdings and rating headlines, and market research listings
+  are rejected.
+- **One URL once.** A URL recorded more than once keeps its earliest record. One URL may
+  name several companies and then gives one article for each. Syndicated copies at
+  other URLs are kept, since clustering in `news.py` merges them.
+
+### Run of 2026-12-21
+
+- The scan billed 480.4 GB, plus 0.23 GB for a one-day trial. It found 11,114,370 rows
+  up to 2026-12-21 07:45 UTC. 63% of all titled rows are English by the rule above.
+- 896,358 rows came from listed publishers and gave 868,904 articles. Of those rows,
+  41,072 were not English, 20,630 matched an excluded phrase, 17,034 named no company
+  on closer matching, 5,713 were spam and 1,801 were repeats.
+- Over the 28 complete quarters from 2019 Q4 to 2026 Q3, the median articles per
+  quarter run from 72 (UNP) to 4,279 (AAPL). The lowest quarters are UNP 28, CAT 43,
+  HON 48 and PG 60.
+- In 50 sampled headlines each, the company was right in 49 for HD, 50 for CAT, 47 for
+  INTC, 50 for LLY and 48 for AMZN. Errors were a shooting at a store, "intel" meaning
+  intelligence, and the Amazon region and Café Amazon. Many correct matches carry
+  little information, such as shopping deals, options-activity notes and one market
+  research listing.
+
+### Limits
+
+- `news.py` needs one retrieval per company and event, with `start` the previous
+  release and `end` the cutoff, and counts articles from all sources against it. The
+  interval records here do not match that. The archive builder must derive per-event
+  records, using GDELT only for events whose window lies inside the interval.
+- The publisher list favours mainstream and finance coverage. Small companies get far
+  fewer articles than large ones, and the list's balance across industries is a choice.
+- Rows from unlisted publishers are counted in `run.json` and kept in `rows/`, not
+  written to `rejected.jsonl`, which would otherwise hold 10 million rows.
+- The extraction table expires after 60 days, the sandbox default, since billing is not
+  linked to the project. The config and `rows/` are git-ignored, so keep them with the
+  outputs; `run.json` records their hashes.
+
 ## Quarterly financials from SEC XBRL
 
 This collector builds `quarterly_financials` records from SEC company facts. No account or
