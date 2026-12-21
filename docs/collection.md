@@ -371,3 +371,67 @@ the first new-basis filing. The collector does not do this.
   to be dropped.
 - The first filing on a new split basis can follow the earnings release by hours, and
   the release itself is not XBRL. Split epochs mark filings, not the split's effective date.
+
+## Daily prices from Alpaca
+
+This collector builds `market_prices` records for the universe and the benchmark SPY from
+Alpaca's free market-data plan. It needs `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY`,
+read from the environment or `.env`, but only when an answer is not cached.
+
+```sh
+uv run --locked python -m qepred.prices data/raw/universe_v0.json data/raw/prices \
+  --start 2017-06-01 --end 2026-12-21
+```
+
+The end is moved back to the last session whose close is more than 16 minutes old, since
+the free plan withholds the latest 15 minutes of SIP data. Requests are half a second
+apart, at most 120 a minute against the plan's 200. HTTP 429 is retried after a minute;
+any other provider or network error stops the run and nothing is cached for it. Answers
+are cached in `data/raw/prices/cache`, so a rerun with the same arguments sends no
+requests. A full run from 2017-06-01 sends about 2,470 requests and takes about 30
+minutes, almost all of them minute bars.
+
+| Output | Content |
+| --- | --- |
+| `market_prices.jsonl` | One `Price` record per company and accepted session; SPY uses company `SPY` |
+| `flags.jsonl` | Rejected bars, missing sessions and warnings, each with a reason |
+| `provenance.json` | Every cache file used: request, retrieval time and SHA-256 |
+| `run.json` | Arguments, request count, flag totals and per-ticker counts, gaps and splits |
+
+### Rules
+
+- Bars are `/v2/stocks/bars`, `timeframe=1Day`, `feed=sip`, `adjustment=raw`. IEX is never
+  used. Closes and volumes are stored unadjusted: adjusted volume uses later splits.
+- `effective_timestamp` is the session close from the XNYS calendar, including early
+  closes. `retrieval_timestamp` is when the last page of the answer arrived. `source` is
+  `alpaca-sip` and `source_id` is `bars/1Day/raw/<ticker>/<session>`.
+- Splits come from `/v1/corporate-actions` and are checked against `adjustment=split`
+  bars: a step of more than 0.5% in the raw/adjusted close ratio is a split. A split seen by
+  only one source is still used and is flagged `split_sources_disagree`. A listed split
+  whose raw close does not move by roughly its ratio is flagged `split_not_in_raw_prices`.
+- `split_basis` is `<company>:raw:<n>`, where `n` counts splits since `--start` with an
+  ex-date on or before the session. Prices on different bases are never combined, so a
+  trailing window that spans a split stays missing (§14).
+- Rejected, with no record: bars on non-XNYS days, bars with zero volume (filler), bars
+  whose session had not closed when retrieved, and duplicate bars. A rejected or absent
+  XNYS session is also listed as `missing_session`.
+- Flagged, record kept: a daily close more than 1% from the close of the last one-minute
+  bar before the session close (`close_differs_from_last_minute`); no such minute bar; a raw
+  move of more than 40% on a non-split session (`jump_without_split`, a sign of a reused
+  ticker). Every session is checked against the minute bar, all tickers in one request.
+
+### Limits
+
+- The minute bar is the last trade before the closing auction, not the official close. A
+  flagged close may be right; flagged closes are kept rather than corrected.
+- Unadjusted closes ignore dividends, so returns are price returns.
+- Alpaca lists Honeywell's 2018 spin-offs (Garrett, Resideo) as forward splits of 1.011
+  and 1.032, and a 1-for-2 reverse split with a new CUSIP on 2026-06-29 that the raw close
+  does not show (232.21 to 227.80). Each still starts a new basis, which only leaves more
+  windows missing. Other spin-offs, such as Merck's Organon, are not listed and are not
+  breaks, so their returns include the spin-off drop.
+- 28 closes differ from the last minute bar by over 1%, 20 of them in March 2020; 3
+  sessions (2019-10-29, 2021-10-25, 2022-01-26) lack a minute bar for many tickers. The
+  2017-06-01 to 2026-12-18 run found no zero-volume bars, missing sessions or jumps.
+- The universe is currently listed companies only, so ticker reuse should not arise; the
+  jump and gap checks would show it.
