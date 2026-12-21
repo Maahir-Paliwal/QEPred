@@ -100,7 +100,7 @@ def test_local_onnx_and_cache(data, tmp_path, monkeypatch):
     result = encoder.encode(article)
     assert result.vector == [0.0, 1.0, 2.0]
     assert result.sentiment == pytest.approx(-0.1546979, abs=1e-6)
-    monkeypatch.setattr(encoder.embedding, "predict", lambda text: pytest.fail("cache miss"))
+    monkeypatch.setattr(encoder, "compute", lambda texts: pytest.fail("cache miss"))
     assert encoder.encode(article) == result
     (root / "encoder.json").write_text(json.dumps(info | {"positive_index": 2}))
     revised = Encoder(root, existing.db)

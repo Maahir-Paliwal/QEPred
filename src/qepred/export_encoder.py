@@ -7,7 +7,7 @@ Run once, with export-only libraries that are not project dependencies:
         data/models/encoder-v0
 
 Each input is a downloaded Hugging Face snapshot at a pinned commit. The output holds
-`embedding/` (ChronoBERT last hidden state, mean pooled by `encoding.Network` users) and
+`embedding/` (ChronoBERT last hidden state, mean pooled over the attention mask by `encoding.Encoder`) and
 `sentiment/` (FinBERT logits), each with `model.onnx` and `tokenizer.json`, plus
 `encoder.json`. The export checks ONNX against PyTorch on sample headlines.
 """
