@@ -79,6 +79,27 @@ def test_periods_use_current_quarters_and_derive_q4():
     assert [p.eps_diluted for p in found] == [3.0, 4.0, 3.5, None]  # no standalone Q4 fact
 
 
+def test_mis_tagged_10q_takes_its_quarter_from_year_to_date_length():
+    # Disney's FY2022 10-Qs tag the fiscal period as FY; a 10-Q never reports a full year.
+    rows = [
+        fact("2021-10-03", "2022-01-01", 0.6, "a", 2022, "FY", "10-Q", "2022-02-09"),
+        fact("2022-01-02", "2022-04-02", 0.26, "b", 2022, "FY", "10-Q", "2022-05-11"),
+        fact("2021-10-03", "2022-04-02", 0.86, "b", 2022, "FY", "10-Q", "2022-05-11"),
+        fact("2022-04-03", "2022-07-02", 0.77, "c", 2022, "FY", "10-Q", "2022-08-10"),
+        fact("2021-10-03", "2022-07-02", 1.63, "c", 2022, "FY", "10-Q", "2022-08-10"),
+        fact("2021-10-03", "2022-10-01", 1.75, "k", 2022, "FY", "10-K", "2022-11-29"),
+    ]
+    found = periods(
+        {"facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": rows}}}}}
+    )
+    assert [(p.fiscal_quarter, p.end, p.eps_diluted) for p in found] == [
+        (1, date(2022, 1, 1), 0.6),
+        (2, date(2022, 4, 2), 0.26),
+        (3, date(2022, 7, 2), 0.77),
+        (4, date(2022, 10, 1), None),
+    ]
+
+
 def test_month_end_labels_map_to_fiscal_quarters():
     known = periods(FACTS)
     assert period(date(2025, 4, 30), known)[0] == known[0]

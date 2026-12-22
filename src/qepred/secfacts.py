@@ -43,11 +43,21 @@ def days(row: dict[str, Any]) -> int:
     return (date.fromisoformat(row["end"]) - date.fromisoformat(row["start"])).days
 
 
+def interim_quarter(row: dict[str, Any], ytd_days: int) -> int | None:
+    """The 10-Q's tagged quarter, or failing that the one its year-to-date length implies."""
+    if row.get("fp") in ("Q1", "Q2", "Q3"):
+        return int(row["fp"][1])
+    weeks = round(ytd_days / 7)
+    return next((q for q, span in ((1, 13), (2, 26), (3, 39)) if abs(weeks - span) <= 1), None)
+
+
 def periods(facts: dict[str, Any]) -> list[Period]:
     """Quarters each filing reports as its own current period, ignoring comparatives.
 
     Q1–Q3 come from original 10-Q filings. Q4 runs from the day after Q3 to the 10-K year end,
-    only when Q1 starts the same fiscal year. Amended filings are ignored.
+    only when Q1 starts the same fiscal year. Amended filings are ignored. A 10-Q whose fiscal
+    period is mis-tagged (Disney's FY2022 10-Qs say `FY`) takes its quarter from the length of
+    its year-to-date period.
     """
     rows = [r for r in eps_facts(facts) if r.get("form") in ("10-Q", "10-K") and "start" in r]
     current: dict[str, str] = {}
@@ -56,12 +66,16 @@ def periods(facts: dict[str, Any]) -> list[Period]:
     own = sorted(
         (r for r in rows if r["end"] == current[r["accn"]]), key=lambda r: (r["filed"], r["accn"])
     )
+    ytd: dict[str, int] = {}
+    for r in own:
+        ytd[r["accn"]] = max(ytd.get(r["accn"], 0), days(r))
     found: dict[tuple[int, int], Period] = {}
     years: dict[int, dict[str, Any]] = {}
     q4_eps: dict[str, float] = {}
     for r in own:
-        if r["form"] == "10-Q" and quarter_length(days(r)) and r.get("fp") in ("Q1", "Q2", "Q3"):
-            key = (int(r["fy"]), int(r["fp"][1]))
+        number = interim_quarter(r, ytd[r["accn"]]) if r["form"] == "10-Q" else None
+        if number is not None and quarter_length(days(r)):
+            key = (int(r["fy"]), number)
             found.setdefault(
                 key,
                 Period(
