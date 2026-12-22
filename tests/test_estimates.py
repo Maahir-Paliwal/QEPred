@@ -106,6 +106,25 @@ def test_sixteen_week_fourth_quarter_maps():
     assert period(date(2025, 8, 31), [four_months]) == (None, "period_not_standalone_quarter")
 
 
+def test_twelve_week_interim_quarter_maps_to_its_month_label():
+    # PepsiCo: Q3 ends 2024-09-07 but Alpha Vantage labels it 2024-09-30.
+    q2 = Period(
+        fiscal_year=2024,
+        fiscal_quarter=2,
+        start=date(2024, 3, 24),
+        end=date(2024, 6, 15),
+        accession="q2",
+        filed=date(2024, 7, 11),
+        eps_diluted=2.23,
+    )
+    q3 = q2.model_copy(
+        update={"fiscal_quarter": 3, "start": date(2024, 6, 16), "end": date(2024, 9, 7)}
+    )
+    assert period(date(2024, 9, 30), [q2, q3]) == (q3, None)
+    assert period(date(2024, 6, 30), [q2, q3]) == (q2, None)
+    assert period(date(2024, 7, 31), [q2, q3]) == (None, "period_unmapped")  # no reach back
+
+
 ROW = {
     "date": "2025-04-30",
     "horizon": "fiscal quarter",
@@ -216,6 +235,19 @@ def test_unverified_and_preliminary_releases_are_flagged():
         [at("2025-05-08T10:00:00+00:00"), at("2025-05-20T10:05:00+00:00")],
     )
     assert early.agreement == "agree" and "earlier_item_202_filing" in early.flags
+
+
+def test_pre_market_release_filed_the_evening_before_agrees():
+    # PepsiCo files at ~18:00 ET the evening before a pre-market release (EDT = UTC-4).
+    evening = at("2025-05-19T22:01:00+00:00")
+    bmo = release(rep("2025-05-20", "pre-market"), [evening])
+    assert (bmo.agreement, bmo.timing, bmo.earnings_timestamp) == ("agree", "BMO", evening)
+    assert "earlier_item_202_filing" not in bmo.flags
+    assert bmo.cutoff == at("2025-05-19T19:55:00+00:00") < evening
+    before_close = release(rep("2025-05-20", "pre-market"), [at("2025-05-19T15:00:00+00:00")])
+    assert before_close.agreement == "no_8k" and "earlier_item_202_filing" in before_close.flags
+    amc = release(rep("2025-05-20", "post-market"), [evening])  # not an AMC release's filing
+    assert amc.agreement == "no_8k" and "earlier_item_202_filing" in amc.flags
 
 
 def test_cutoff_respects_holidays_and_early_closes():

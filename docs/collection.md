@@ -129,10 +129,12 @@ average is not zero.
 
 ### Rules
 
-- **Fiscal periods.** Alpha Vantage labels a quarter by the nearest month end. Home
-  Depot's quarter ending 2 November 2025 is labelled 31 October, and Coca-Cola's ending
-  3 April 2026 is labelled 31 March. Each label is mapped to the SEC quarter that ends
-  within 10 days. Fiscal year, quarter and exact dates come from the 10-Q that first
+- **Fiscal periods.** Alpha Vantage labels a quarter by the end of the month it ends in,
+  or by a month end a few days before. Home Depot's quarter ending 2 November 2025 is
+  labelled 31 October, Coca-Cola's ending 3 April 2026 is labelled 31 March, and
+  PepsiCo's 12-week Q3 ending 7 September 2024 is labelled 30 September. Each label is
+  mapped to the SEC quarter that ends in the label's month or up to 10 days after it
+  (`estimates.labelled`). Fiscal year, quarter and exact dates come from the 10-Q that first
   reported the quarter. Q4 runs from the day after Q3 to the 10-K year end. Labels
   with no SEC quarter, usually future quarters, get no consensus record.
 - **EPS basis.** Provider EPS is adjusted (street) EPS. The basis is recorded as
@@ -149,13 +151,16 @@ average is not zero.
 - **Release timing.** `reportTime` gives the category: `pre-market` is BMO and
   `post-market` is AMC. It is checked against the first original 8-K item 2.02 accepted
   on the reported date or up to three days later (`estimates.matching`, the rule the
-  [release dates](#release-dates) also use). When the filing is on the same day
+  [release dates](#release-dates) also use). For a BMO release the window opens at the
+  previous session's close, because PepsiCo files its 8-K at about 18:00 the evening
+  before. The BMO cutoff is that close less the buffer, so it stays before the filing.
+  When the filing is on the same day (or that evening, for BMO)
   and on the stated side of the session, `earnings_timestamp` is its acceptance time
   and the cutoff follows that category. When they disagree, `timing` and
   `earnings_timestamp` are null and the cutoff is the close before the earlier date,
   less the buffer. Without a filing the provider's category is used, or BMO if none
   is given, and the row is flagged `release_unverified`.
-- An item 2.02 filing between the quarter end and the reported date is flagged
+- An item 2.02 filing between the quarter end and the start of that window is flagged
   `earlier_item_202_filing`. It may be preliminary results and needs review.
 - `schedule_known_at` cannot be derived from these sources, so no `Event` record is
   written. Actual revenue must come from SEC filings.
@@ -213,7 +218,7 @@ January 2019 revenue warning were taken as releases before this rule.
 
 | `rule` | When | Provisional |
 | --- | --- | --- |
-| `alphavantage_date` | Each quarter Alpha Vantage lists takes the first item 2.02 filing accepted on its `reportedDate` or up to three days later, in New York time | no |
+| `alphavantage_date` | Each quarter Alpha Vantage lists takes the first item 2.02 filing accepted on its `reportedDate` or up to three days later, in New York time; for a pre-market release, from the previous session's close | no |
 | `first_after_quarter_end` | A listed quarter with no `reportedDate` takes its first unused item 2.02 filing after its month-end label, up to the next label or three months | yes |
 | `first_in_45_days` | Filings outside every listed quarter, or all filings if no answer is cached or it lists no quarters, take the first filing in any 45 days, at least 45 days from every other release | yes |
 

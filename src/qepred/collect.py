@@ -161,7 +161,7 @@ def select(found: list[Filing], earnings: Response | None) -> list[ReleaseTime]:
         if q.reported_date is None:
             undated.append((q, end))
             continue
-        at = matching(q.reported_date, times)
+        at = matching(q.reported_date, times, "BMO" if q.report_time == "pre-market" else None)
         if at is None or by_time[at].accession in chosen:
             unlocated.append(q.label_end)
             continue

@@ -1,12 +1,12 @@
 """Normalize Alpha Vantage quarterly estimates and reported EPS, with explicit quality flags.
 
-Alpha Vantage labels a quarter by the month end nearest its fiscal period end and gives no
-as-of date for estimates. Periods are mapped to SEC filings; timing is checked against SEC
+Alpha Vantage labels a quarter by the end of the month its fiscal period ends in (or a month
+end a few days before it) and gives no as-of date for estimates. Periods are mapped to SEC filings; timing is checked against SEC
 8-K item 2.02 acceptance times.
 """
 
 import math
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 
 from .alphavantage import Response
@@ -16,7 +16,7 @@ from .timing import ET, calendar, session_close
 
 SOURCE = "alphavantage"
 EPS_BASIS: Literal["adjusted"] = "adjusted"  # see docs/collection.md for the evidence
-MAX_LABEL_GAP_DAYS = 10  # 52/53-week quarters end within days of the month-end label
+MAX_LABEL_GAP_DAYS = 10  # a 52/53-week quarter may end a few days after its month-end label
 MAX_FILING_LAG_DAYS = 3  # 8-K acceptance after the reported date
 HISTORY = (7, 30, 60, 90)
 
@@ -147,8 +147,11 @@ def reports(body: dict[str, Any]) -> list[Reported]:
 
 
 def period(label: date, known: list[Period]) -> tuple[Period | None, str | None]:
-    """The SEC quarter ending within a few days of the provider's month-end label."""
-    near = [p for p in known if abs((p.end - label).days) <= MAX_LABEL_GAP_DAYS]
+    """The SEC quarter ending in the label's month, or within a few days after the label.
+
+    A 12-week interim quarter (PepsiCo, Costco) can end three weeks before its month-end label.
+    """
+    near = [p for p in known if labelled(p.end, label)]
     if not near:
         return None, "period_unmapped"
     if len(near) > 1:
@@ -156,6 +159,21 @@ def period(label: date, known: list[Period]) -> tuple[Period | None, str | None]
     if not quarter_length((near[0].end - near[0].start).days):
         return None, "period_not_standalone_quarter"
     return near[0], None
+
+
+def labelled(end: date, label: date) -> bool:
+    same_month = (end.year, end.month) == (label.year, label.month) and end <= label
+    return same_month or 0 < (end - label).days <= MAX_LABEL_GAP_DAYS
+
+
+def window_start(day: date, timing: Literal["AMC", "BMO"] | None) -> datetime:
+    """Where the release 8-K may start: the reported date, or for a pre-market release the
+    previous session's close, since some issuers (PepsiCo) file the evening before."""
+    if timing != "BMO":
+        return datetime.combine(day, time(), ET)
+    market = calendar()
+    session = market.date_to_session(str(day), direction="next")
+    return session_close(market.previous_session(session).date())
 
 
 def prediction_cutoff(day: date, timing: Literal["AMC", "BMO"], buffer_minutes: int) -> datetime:
@@ -167,9 +185,14 @@ def prediction_cutoff(day: date, timing: Literal["AMC", "BMO"], buffer_minutes: 
     return session_close(session.date()) - timedelta(minutes=buffer_minutes)
 
 
-def matching(day: date, accepted: list[datetime]) -> datetime | None:
-    """The first item 2.02 acceptance on the provider's reported date or up to three days later."""
-    near = [a for a in accepted if 0 <= (a.astimezone(ET).date() - day).days <= MAX_FILING_LAG_DAYS]
+def matching(
+    day: date, accepted: list[datetime], timing: Literal["AMC", "BMO"] | None = None
+) -> datetime | None:
+    """The first item 2.02 acceptance from the window start to three days after the reported
+    date."""
+    start = window_start(day, timing)
+    late = MAX_FILING_LAG_DAYS
+    near = [a for a in accepted if a >= start and (a.astimezone(ET).date() - day).days <= late]
     return min(near) if near else None
 
 
@@ -193,9 +216,12 @@ def release(report: Reported, accepted: list[datetime], buffer_minutes: int = 5)
             cutoff=None,
             flags=[*flags, "missing_reported_date"],
         )
-    if any(report.label_end < a.astimezone(ET).date() < day for a in accepted):
+    if any(
+        report.label_end < a.astimezone(ET).date() and a < window_start(day, timing)
+        for a in accepted
+    ):
         flags.append("earlier_item_202_filing")  # possibly preliminary results; review
-    filed = matching(day, accepted)
+    filed = matching(day, accepted, timing)
     if filed is None:
         return Release(
             timing=timing,
@@ -207,8 +233,10 @@ def release(report: Reported, accepted: list[datetime], buffer_minutes: int = 5)
         )
     local = filed.astimezone(ET)
     market = calendar()
-    if local.date() != day:
-        agreement: Literal["agree", "time_mismatch", "date_mismatch"] = "date_mismatch"
+    if timing == "BMO" and local.date() < day:
+        agreement: Literal["agree", "time_mismatch", "date_mismatch"] = "agree"  # evening before
+    elif local.date() != day:
+        agreement = "date_mismatch"
     elif not market.is_session(str(day)):
         agreement = "time_mismatch"
     elif timing == "BMO" and filed < market.session_open(str(day)):
