@@ -68,6 +68,14 @@ Optional settings and implementation choices follow.
 | `seed` | 42 | PCA, XGBoost, permutation and bootstrap sampling. |
 | `depths` | [2, 4] | Candidate tree depths. |
 | `rounds` | 80 | Boosting rounds at learning rate 0.06. |
+| `shrinkage` | [0, 0.25, 0.5, 0.75, 1] | `firm_bias` shrinkage κ toward the training median. |
+| `persistence_weights` | [0, 0.5, 1] | `firm_bias` weight w on the previous surprise against the four-quarter mean. |
+| `beat_strengths` | [0.5, 1, 2, 4, 8, 16, 64] | `firm_bias` beta-binomial strength μ, chosen by training log loss. |
+| `alphas` | [0.003, 0.01, 0.03, 0.1, 0.3] | L1 penalty for the `linear_*` quantile and beat models. |
+| `recency_lambdas` | [0, 0.5, 1, 2] | `sentiment_decay` window weights (λ², λ, 1) for early, middle and late. |
+
+Baseline grids must be strictly increasing. Fix them before any run and never widen
+them after seeing validation results.
 
 The importer validates and hashes all input tables. Development builds omit
 holdout observations from feature engineering, target statistics, training and
@@ -119,6 +127,11 @@ test if a person has already inspected that period.
 | `sentiment_volume` | Full model without semantic components. |
 | `pooled` | Full model with a single pooled semantic vector and the same window metadata. |
 | `early`, `late`, `no_early` | Full model restricted to early, late or middle plus late news respectively. |
+| `median_shift` | Consensus plus the training-median surprise. Quantiles and beat rate as `consensus`. |
+| `mean_shift` | As `median_shift` with the training-mean surprise. Diagnostic only, never a primary comparison. |
+| `firm_bias` | Training median plus κ times the departure of a recency-weighted firm surprise history from it. Training residual quantiles and a beta-binomial firm beat rate. |
+| `linear_fundamentals`, `linear_full`, `linear_market_control`, `linear_no_early` | The XGBoost model's inputs and training PCA, with L1 linear quantile regression and an L1 logistic beat classifier. |
+| `sentiment_all`, `sentiment_no_early`, `sentiment_decay` | Linear quantile and logistic regressions on the firm four-quarter mean surprise and a count-weighted mean sentiment over all windows, the reclustered middle and late windows, or recency weights chosen on validation. |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each
@@ -129,6 +142,36 @@ The selected depth and representation also apply to the lower and upper quantile
 and a distinct beat classifier. The point estimate remains the median when
 bounds cross. Clamp crossed bounds to that median and report the count.
 
+### Reference baselines
+
+The [baseline recommendation](baselines.md) specifies these models (§6); the
+[specification](../specs/v0_spec.md) §9 lists them. They use only existing
+point-in-time fields and fit every learned quantity on training rows.
+
+- `firm_bias` reads only prior-release fields: `previous_{t}_surprise`,
+  `mean_{t}_surprise_last_4q` and `{t}_beat_rate_last_4q`. A missing four-quarter
+  mean falls back to the previous surprise. The row's `missing mean_{t}_surprise_last_4q`
+  flag marks it, and `selection.json` counts fallbacks. κ = 0 is one candidate, so the
+  default grid has 13.
+- `linear_*` models add a 0/1 indicator for each column missing in training (one per
+  distinct training missingness pattern), impute training medians, clip to training 1st
+  and 99th percentiles, standardize and drop constant columns. Stored features stay
+  missing. Values missing only outside training are imputed without an indicator and
+  counted in `baseline_imputation.json`. The q50 grid is the PCA size by α; q10, q90 and
+  the beat classifier reuse the chosen setting. The classifier's `alpha` is α times the
+  training count, so both objectives carry the same per-observation L1 penalty.
+- `sentiment_*` models clip and standardize the two inputs on training rows and fit
+  unpenalized quantile regressions and a default logistic classifier.
+- Selection uses validation MAE of the point forecast. Ties go to the simpler candidate:
+  larger α, then fewer PCA components; smaller κ, then smaller w; λ nearest 1 (equal
+  weighting), then smaller λ. The beta-binomial strength uses training log loss, with
+  ties going to the larger strength.
+- Learned classifiers (`linear_*`, `sentiment_*`) are calibrated on validation like
+  XGBoost. Naive probabilities use training data only. Validation calibration therefore
+  flatters learned models on validation Brier score and log loss.
+- All baselines are fitted and pickled in `models.pkl` before any holdout feature is
+  built.
+
 Calibrate classifier margins on validation observations with Platt scaling.
 Use isotonic regression with at least 1,000 validation observations and at least
 100 in each class. Both training and validation need both classes for each
@@ -138,8 +181,11 @@ target. Validation scores reflect selection and calibration on those observation
 
 - `manifest.json` records the command, snapshot hashes, source versions, fixed
   universe, experiment settings, code and dependency identities. `selection.json`
-  records the candidate scores, feature order and chosen settings. `models.pkl`
-  stores all trees, PCA, calibration and training references. Only load trusted
+  records the candidate scores, feature order and chosen settings. Its `baselines`
+  entry holds every baseline's grid scores, chosen settings, grid-edge flags, linear
+  coefficients by feature and group with nonzero counts, the `sentiment_decay` λ
+  profile and the `firm_bias` (w, κ, μ). `models.pkl` stores all trees, PCA,
+  calibration, baselines and training references. Only load trusted
   artifacts with the matching environment.
 - `audit.json` reports coverage, missingness, class balance, source use and
   exclusions. `exclusion_audit.jsonl` lists affected events. Check year and firm
@@ -163,7 +209,12 @@ target. Validation scores reflect selection and calibration on those observation
   The 95% percentile intervals use 2,000 paired cluster resamples separately
   for each grouping. They are exploratory with few clusters and do not jointly
   correct for time and firm dependence or multiple comparisons.
-- `importance.json` sums mean absolute TreeSHAP contributions within groups for
+- `probabilistic_comparisons.json` reports the same paired, clustered gains in Brier
+  score and in mean pinball loss over q10, q50 and q90 for the primary baseline
+  comparisons. `report.md` also lists every model's MAE gain over `consensus` and over
+  `median_shift`. A gain over consensus that does not survive against the median shift
+  is a bias correction, not evidence of signal.
+- `importance.json` covers XGBoost models only. It sums mean absolute TreeSHAP contributions within groups for
   each raw tree output, including log odds for beat classifiers. Five joint
   permutations per group measure increased pinball loss or calibrated Brier
   score. Associations alone cannot establish causation.

@@ -1,8 +1,22 @@
 # Naive and off-the-shelf baselines: recommendation
 
-Status: **proposal for project-manager review.** Nothing here is implemented. The
-[specification](../specs/v0_spec.md) §9 lists the models, so every method below is new
-scope until the spec addition in [§10](#10-draft-spec-addition) is approved.
+Status: **approved subset implemented** (2026-12-22). The project manager's decisions on
+the [§11](#11-open-questions-for-the-project-manager) questions are binding:
+
+1. **Scope.** Ten model outputs: N2 `median_shift`; `mean_shift` (N2 with the training
+   *mean*, a diagnostic model output, never a primary comparison); N3 `firm_bias`; O1
+   `linear_fundamentals`, `linear_full`, `linear_no_early` and `linear_market_control`
+   only; O2 `sentiment_all`, `sentiment_no_early` and `sentiment_decay`. Comparisons
+   that need the other five O1 feature sets (S7, S8 and RQ3's `linear_pooled`) are out
+   of scope.
+2. **Missing values.** §4.6 approved.
+3. **Evaluation.** `comparisons()` gains an optional per-event `loss`; its default
+   output is unchanged.
+4. **Selection.** Validation MAE with the fixed grids below. Grids are never widened
+   after seeing results.
+5. **EPS scale** unchanged; **seasonal random walk** left out.
+6. **Spec.** §10, edited to this subset, is in the [specification](../specs/v0_spec.md)
+   §9 and §12.
 
 ## 1. Why add baselines
 

@@ -222,6 +222,20 @@ Do not assume Gaussian residuals. For each target, use tree-based quantile regre
 
 Quantiles alone do not directly yield smooth, exact beat probabilities. Train separate binary classifiers for \(P(EPSBeat\mid X)\) and \(P(RevenueBeat\mid X)\) with the same features. Calibrate on validation data using isotonic regression or Platt scaling, according to sample size.
 
+### Reference baselines
+
+To show whether a model's gains exceed simple corrections and whether conclusions depend on the learner, also fit these baselines on the same cohort, splits and point-in-time features. They add no data. Every learned quantity is fitted on training data. Hyperparameters are chosen on validation by point-forecast MAE from grids fixed in the design file. Learned classifiers are calibrated on validation as in this section; naive probabilities use training data only.
+
+| Model | Definition |
+|---|---|
+| Median shift | Consensus plus the training-median surprise; training quantiles and beat rate. |
+| Mean shift | As the median shift, with the training-mean surprise as the point forecast. A diagnostic only, never a primary comparison: MAE is consistent for the median, and a few extreme events drive the mean. |
+| Firm bias | Training median plus a shrunk, recency-weighted average of the firm's previous and last-four-quarter surprises; training residual quantiles; beta-binomial firm beat rate. |
+| Linear | For the Model 1, Model 3, market-control and no-early-news feature sets: L1-penalized linear quantile regression for \(Q_{0.10},Q_{0.50},Q_{0.90}\) and an L1 logistic beat classifier, with the same training-fitted PCA. Missing inputs are imputed with training medians plus missingness indicators inside the model; stored features stay missing. |
+| Sentiment | Linear quantile and logistic regressions on firm surprise history and a count-weighted mean article sentiment over all windows, over the reclustered middle and late windows, or with recency weights chosen on validation. |
+
+Compare Model 3 against the median shift, compare linear full against linear fundamentals and linear no-early-news, and compare the all-window sentiment model against its no-early variant, using the paired clustered comparisons in §12. Baselines are frozen with the other models before any holdout evaluation.
+
 ## 10. Required predictions
 
 Output per event:
@@ -259,7 +273,7 @@ Pipeline:
 | Beat classifiers | Brier score, log loss, ROC-AUC, reliability plot |
 | Quantile forecasts | Pinball loss, 80% interval coverage, mean interval width |
 
-Also compare corrected absolute forecasts against consensus: \(MAE(\widehat A,A)\) versus \(MAE(C,A)\), using each target's reconstruction formula. Nominal 80% intervals should cover approximately 80% of outcomes.
+Also compare corrected absolute forecasts against consensus: \(MAE(\widehat A,A)\) versus \(MAE(C,A)\), using each target's reconstruction formula. Report every model's paired MAE gain over the median-shift baseline as well as over consensus. A gain over consensus that does not survive against the median shift is a bias correction, not evidence of signal. Nominal 80% intervals should cover approximately 80% of outcomes.
 
 News signal must improve performance out of sample, across multiple periods and a meaningful number of firms, beyond fundamentals alone, without a few extreme events dominating results. Consistent `MAE(Model 3) < MAE(Model 1)` matters more than one favorable test period or absolute Model 3 accuracy.
 
