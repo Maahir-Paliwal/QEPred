@@ -44,6 +44,12 @@ On 2026-12-20 the project owner approved these models and the availability rule.
   ([embeddings](archive.md#embeddings-and-financial-sentiment)).
 - Never commit model weights. Record each model's commit, licence and training-data end
   in the run manifest. FinBERT's licence rules out commercial use.
+- **Optional scoring model, not yet approved by the owner:** `openai-community/gpt2-xl`,
+  pinned commit `15ea56dee5df4983c59b2538573817e1667135e2`, Modified MIT licence. Its card
+  says the training data cut off at the end of 2017 (WebText links through Dec 2017); the
+  gate uses the model date, 2019-02-28, as a conservative end. It is used only with
+  `--forecast-cache`, joins the availability gate then, and removes no event from the
+  2019-09-22 design ([method](news/news-llm-forecast.md)).
 
 ## Design file
 
@@ -133,6 +139,8 @@ test if a person has already inspected that period.
 | `firm_bias` | Training median plus κ times the departure of a recency-weighted firm surprise history from it. Training residual quantiles and a beta-binomial firm beat rate. |
 | `linear_fundamentals`, `linear_full`, `linear_market_control`, `linear_no_early` | The XGBoost model's inputs and training PCA, with L1 linear quantile regression and an L1 logistic beat classifier. |
 | `sentiment_all`, `sentiment_no_early`, `sentiment_decay` | Linear quantile and logistic regressions on the firm four-quarter mean surprise and a count-weighted mean sentiment over all windows, the reclustered middle and late windows, or recency weights chosen on validation. |
+| `llm_zero_shot` | Only with `--forecast-cache`. A zero-shot GPT-2 XL score, log P(beat) − log P(miss) given consensus, last quarter's surprise and the event's headlines, mapped to the surprise by unpenalized q10/q50/q90 regression on training rows; Platt-scaled score as beat probability ([method](news/news-llm-forecast.md)). |
+| `llm_firm`, `llm_no_news`, `llm_no_early` | As `llm_zero_shot` with the firm four-quarter mean surprise as a second input and a logistic beat classifier, using the full prompt, the prompt without headlines, or middle and late headlines only. |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each
