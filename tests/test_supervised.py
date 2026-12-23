@@ -10,22 +10,27 @@ from pydantic import ValidationError
 from sklearn.cross_decomposition import PLSRegression
 
 from qepred.archive import Archive
-from qepred.baselines import describe, imputations
+from qepred.baselines import describe, fit_firm_bias, imputations
 from qepred.dataset import Design, build, observation
 from qepred.encoding import Embedding, Encoder, read_info
 from qepred.financials import TARGETS, Policy
 from qepred.models import outcomes
-from qepred.news import OWN_WEIGHT, RELEVANCE_FLOOR, WEIGHTED, news_features
+from qepred.news import OWN_WEIGHT, RELEVANCE_FLOOR, WEIGHTED, WINDOWS, news_features
 from qepred.supervised import (
     LINEAR,
+    MINIMUM_HISTORY,
     SOURCES,
+    ResidualModel,
+    ResidualSource,
     crossfit,
     fit_pls,
     fit_projection,
     fit_rows,
     fit_supervised,
+    pool_history,
     scores,
     stack,
+    usable,
 )
 from tests.fixtures.synthetic import encoder_info, generate
 from tests.test_baselines import check_forecast, perturb
@@ -155,9 +160,11 @@ def test_single_training_year_leaves_out_of_fold_scores_missing(tmp_path):
 def test_models_forecast_report_and_roundtrip(splits, fitted):
     train, valid = splits
     config = two_years()
-    assert list(fitted) == [*SOURCES, *LINEAR]
+    assert list(fitted) == [*SOURCES, *LINEAR, "pls_residual"]
     for name, pair in fitted.items():
         assert set(pair) == set(TARGETS)
+        if name == "pls_residual":
+            continue
         for model in pair.values():
             f = model.predict(valid)
             check_forecast(f, len(valid))
@@ -264,3 +271,50 @@ def test_weighted_pools_use_only_articles_before_the_cutoff(tmp_path):
     )
     after = observation(db, event, encoder, Policy())
     assert after.news == before.news
+
+
+def test_residual_inputs_use_only_the_firms_earlier_pools(splits):
+    train, valid = splits
+    source = ResidualSource(
+        "firm_bias", "all", WINDOWS, history=pool_history(train, "all", WINDOWS)
+    )
+    later = source.extend(valid)
+    for rows, history in ((train, train), (valid, train + valid)):
+        for row in rows:
+            earlier = [
+                r.news["all"].pools["late"]
+                for r in history
+                if r.event.company == row.event.company and r.at < row.at
+            ]
+            got = later.pool(row, "late")
+            if len(earlier) < MINIMUM_HISTORY:
+                assert got is None  # missing, never zero-filled
+            else:
+                own = np.asarray(row.news["all"].pools["late"])
+                np.testing.assert_allclose(got, own - np.mean(earlier, axis=0))
+    # Later rows, including the scored row itself, never enter its input.
+    first = valid[0]
+    assert later.pool(first, "late") == source.pool(first, "late")
+    assert source.extend(valid[:1]).pool(first, "late") == source.pool(first, "late")
+    assert sum(source.pool(r, "late") is None for r in train) == MINIMUM_HISTORY * 6
+
+
+def test_residual_model_corrects_the_firm_bias_point(splits, fitted):
+    train, valid = splits
+    config = two_years()
+    for target, model in fitted["pls_residual"].items():
+        assert isinstance(model, ResidualModel)
+        f = model.predict(valid)
+        check_forecast(f, len(valid))
+        firm = fit_firm_bias(train, valid, target, config)
+        z = usable(model.preprocessor.apply(model.inputs(valid)))
+        np.testing.assert_allclose(f.point, firm.points(valid) + model.quantiles["q50"].predict(z))
+        np.testing.assert_array_equal(f.probability, firm.predict(valid).probability)
+        copy = pickle.loads(pickle.dumps(model))
+        np.testing.assert_array_equal(copy.predict(valid).point, f.point)
+        report = describe(model, config)
+        assert report["kind"] == "pls_residual" and model.dimension in config.pls_components
+        assert {int(t["dimension"]) for t in model.trials} == set(config.pls_components)
+        # Scoring validation rows one at a time gives the same inputs as scoring them together,
+        # because the stored history already holds every earlier validation pool.
+        np.testing.assert_allclose(model.inputs(valid[-1:]), model.inputs(valid)[-1:], atol=1e-12)

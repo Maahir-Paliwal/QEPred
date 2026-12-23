@@ -31,6 +31,7 @@ BASELINES = {
     "pls_no_early",
     "pls_weighted",
     "linear_pls_full",
+    "pls_residual",
 }
 
 
@@ -67,6 +68,7 @@ def test_frozen_holdout_and_exports(tmp_path, monkeypatch):
     assert "q50" in selection["baselines"]["linear_full"]["revenue"]["group_abs_sums"]
     assert selection["baselines"]["pls_full"]["eps"]["kind"] == "pls_xgboost"
     assert selection["baselines"]["linear_pls_full"]["eps"]["kind"] == "linear_pls"
+    assert selection["baselines"]["pls_residual"]["eps"]["kind"] == "pls_residual"
     for name in ("metrics.json", "model_predictions.jsonl"):
         assert checksum(dev / "validation" / name) == checksum(final / "validation" / name)
     test = final / "holdout" / "test"
