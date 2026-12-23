@@ -2,15 +2,16 @@
 
     HF_HOME=data/hf uv run --locked --extra llm python -m qepred.extract_scoring \
         data/archive/v0-2026-12-22d/news_articles.jsonl data/news-llm-extract/signals.sqlite \
-        --model openai-community/gpt2-xl --revision 15ea56de... --device mps --threads 4
+        --model gpt2-xl --device mps --dtype bfloat16 --threads 4 --batch-size 32
 
 Every relevant text in the files is scored, whatever its period, so later runs (the final
 run included) find every entry. The command prints counts and timing only, never scores.
 A shared few-shot prefix is encoded once. Texts are grouped by token length so no batch
 needs padding, and each text costs one forward pass: every verbaliser is one token, so
 the next-token distribution after "Signal:" scores all of them. Probabilities are
-restricted to the verbalisers and divided by their mean over content-free inputs
-(contextual calibration), then renormalized.
+restricted to the verbalisers and renormalized. Contextual calibration (dividing by the
+mean over content-free inputs) is optional; it lowered accuracy on hand-labelled
+training-period headlines, so the default is none (docs/news/news-llm-extract.md).
 """
 
 import time
@@ -145,8 +146,12 @@ class Scorer:
     def cache_layers(self) -> list[tuple[Any, Any]]:
         return [(layer.keys, layer.values) for layer in self.cache.layers]
 
-    def score(self, batch: list[list[int]]) -> Any:
+    def score(self, batch: list[list[int]], calibration: str) -> Any:
         raw = self.raw(batch)
+        if calibration == "none":
+            return raw
+        if calibration != "contextual":
+            raise ValueError(f"unknown calibration {calibration!r}")
         q = raw / self.content_free
         return q / q.sum(axis=1, keepdims=True)
 
@@ -170,17 +175,18 @@ def length_batches(tokens: dict[str, list[int]], size: int) -> list[list[str]]:
 def precompute(
     files: Sequence[Path],
     cache: Path,
-    model: ExtractInfo = GPT2["gpt2-large"],
+    model: ExtractInfo = GPT2["gpt2-xl"],
     device: str = "cpu",
     dtype: str = "float32",
     threads: int = 4,
     batch_size: int = 16,
     limit: int | None = None,
+    calibration: str = "none",
     log: Callable[[str], None] = print,
 ) -> int:
     """Score relevant texts missing from the cache. Reruns resume; returns the count."""
     texts = relevant_texts(files)
-    identity = method_identity(model, dtype, device)
+    identity = method_identity(model, dtype, device, calibration)
     with closing(connect(cache)) as conn:
         done = {
             d
@@ -197,6 +203,7 @@ def precompute(
             model=model.model_dump(mode="json"),
             dtype=dtype,
             device=device,
+            calibration=calibration,
             content_free_probabilities=scorer.content_free.tolist(),
             verbaliser_ids=scorer.labels,
             prefix_tokens=len(scorer.prefix),
@@ -211,7 +218,7 @@ def precompute(
             for batch in length_batches({d: scorer.tokens(texts[d][0]) for d in chunk}, batch_size)
         )
         for batch in batches:
-            p = scorer.score([scorer.tokens(texts[d][0]) for d in batch])
+            p = scorer.score([scorer.tokens(texts[d][0]) for d in batch], calibration)
             save_signals(conn, identity, zip(batch, p.tolist(), strict=True))
             count += len(batch)
             if time.monotonic() - reported > 60 or count == len(todo):
@@ -228,7 +235,8 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("articles", type=Path, nargs="+", help="news_articles.jsonl files")
     parser.add_argument("cache", type=Path, help="SQLite signal cache")
-    parser.add_argument("--model", default="gpt2-large", choices=sorted(GPT2))
+    parser.add_argument("--model", default="gpt2-xl", choices=sorted(GPT2))
+    parser.add_argument("--calibration", default="none", choices=["none", "contextual"])
     parser.add_argument("--device", default="cpu", help="torch device: cpu or mps")
     parser.add_argument("--dtype", default="float32", choices=["float32", "float16", "bfloat16"])
     parser.add_argument("--threads", type=int, default=4)
@@ -245,6 +253,7 @@ def main() -> None:
         threads=args.threads,
         batch_size=args.batch_size,
         limit=args.limit,
+        calibration=args.calibration,
         log=lambda message: print(message, flush=True),
     )
     print(f"Scored {count} texts into {args.cache}", flush=True)

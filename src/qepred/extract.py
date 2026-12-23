@@ -117,7 +117,7 @@ class ExtractInfo(ModelInfo):
     """The scoring model's provenance. Only `training_data_end` gates events."""
 
 
-def method_identity(model: ExtractInfo, dtype: str, device: str) -> str:
+def method_identity(model: ExtractInfo, dtype: str, device: str, calibration: str) -> str:
     """Cache key over the model revision, prompt, verbalisers, calibration and numerics."""
     payload = dict(
         model=model.model_dump(mode="json"),
@@ -125,6 +125,7 @@ def method_identity(model: ExtractInfo, dtype: str, device: str) -> str:
         prompt=prompt_prefix(),
         verbalisers=[v for _, v, _ in TAXONOMY],
         content_free=list(CONTENT_FREE),
+        calibration=calibration,
         max_text_tokens=MAX_TEXT_TOKENS,
         dtype=dtype,
         device=device,
