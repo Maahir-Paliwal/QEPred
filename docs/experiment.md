@@ -133,6 +133,7 @@ test if a person has already inspected that period.
 | `firm_bias` | Training median plus κ times the departure of a recency-weighted firm surprise history from it. Training residual quantiles and a beta-binomial firm beat rate. |
 | `linear_fundamentals`, `linear_full`, `linear_market_control`, `linear_no_early` | The XGBoost model's inputs and training PCA, with L1 linear quantile regression and an L1 logistic beat classifier. |
 | `sentiment_all`, `sentiment_no_early`, `sentiment_decay` | Linear quantile and logistic regressions on the firm four-quarter mean surprise and a count-weighted mean sentiment over all windows, the reclustered middle and late windows, or recency weights chosen on validation. |
+| `proj_signals`, `proj_full`, `proj_no_early` | L1 linear quantile and logistic models on news scored by a ridge projection learned from article-level next-session market-adjusted returns: the firm four-quarter mean surprise, or the `linear_fundamentals` inputs, plus the mean projected score and story count per window and overall. `proj_no_early` uses the reclustered middle and late windows only. Training rows use a projection fitted without their own news years ([return projection](news/news-return-projection.md)). |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each
