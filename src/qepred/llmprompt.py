@@ -386,7 +386,21 @@ class ScoreCache:
             "TEXT, digest TEXT, logprob REAL, tokens INTEGER, "
             "PRIMARY KEY(model, revision, prompt_version, digest))"
         )
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT)")
         self.identity = (self.model.model, self.model.revision, PROMPT_VERSION)
+
+    def scorer(self) -> dict[str, str] | None:
+        row = self.db.execute("SELECT value FROM meta WHERE name='scorer'").fetchone()
+        return None if row is None else dict(json.loads(row[0]))
+
+    def claim(self, description: dict[str, str]) -> None:
+        """Record how entries are computed; refuse to mix scorers in one cache."""
+        known = self.scorer()
+        if known is not None and known != description:
+            raise ValueError(f"cache was filled by scorer {known}, not {description}")
+        text = json.dumps(description, sort_keys=True)
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES('scorer', ?)", (text,))
+        self.db.commit()
 
     def close(self) -> None:
         self.db.close()
@@ -424,6 +438,7 @@ class ScoreCache:
             path=str(self.path),
             model=self.model.model_dump(mode="json"),
             prompt_version=PROMPT_VERSION,
+            scorer=self.scorer(),
             entries=int(count),
         )
 

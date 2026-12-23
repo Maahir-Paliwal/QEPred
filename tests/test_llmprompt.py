@@ -58,6 +58,8 @@ def headline(day: int, own: bool = False, syndication: int = 1, size: int = 20) 
 class FakeScorer:
     """Deterministic pseudo log-likelihoods from a hash of the scored text."""
 
+    description = {"device": "none", "dtype": "none", "method": "hash"}
+
     def score(
         self, prefix: str, stems: Sequence[tuple[str, Sequence[str]]]
     ) -> list[list[tuple[float, int]]]:
@@ -203,6 +205,11 @@ def test_precompute_then_attach(archive, tmp_path):
     counts = precompute(db, encoder, config, cache, scorer, log=lambda _: None)
     assert counts["scored events"] > 0
     assert precompute(db, encoder, config, cache, scorer, log=lambda _: None)["scored events"] == 0
+    other = FakeScorer()
+    other.description = {**scorer.description, "dtype": "float32"}
+    with pytest.raises(ValueError, match="not"):
+        precompute(db, encoder, config, cache, other, log=lambda _: None)
+    assert cache.summary()["scorer"] == scorer.description
     data = build(db, encoder, config, models=(FAKE,))
     rows = data.rows["train"] + data.rows["validation"]
     attach(db, encoder, rows, cache)

@@ -17,9 +17,13 @@ from argparse import ArgumentParser
 from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import closing
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Protocol
+
+import numpy as np
+import numpy.typing as npt
 
 from .archive import Archive
 from .dataset import Design
@@ -29,12 +33,15 @@ from .llmprompt import LANGUAGE_MODEL, Request, ScoreCache, context_from_event, 
 from .timing import Excluded, cutoff
 
 CONTEXT_TOKENS = 1024  # GPT-2 positions
+METHOD = "tree-mask-v1"  # one forward pass per prefix with branch-restricted attention
 END_OF_TEXT = 50256  # GPT-2 <|endoftext|>, used as the first token
 # Files fetched from the pinned revision (weights as safetensors, never pickles).
 FILES = ("config.json", "generation_config.json", "model.safetensors", "tokenizer.json")
 
 
 class Scorer(Protocol):
+    description: dict[str, str]  # device, dtype and method, recorded in the cache
+
     def score(
         self, prefix: str, stems: Sequence[tuple[str, Sequence[str]]]
     ) -> list[list[tuple[float, int]]]:
@@ -42,8 +49,58 @@ class Scorer(Protocol):
         ...
 
 
+@dataclass
+class Tree:
+    """One forward pass scoring every stem and continuation after a shared prefix.
+
+    Branches reuse positions after the prefix and attend only to the prefix and their own
+    earlier tokens, so each continuation is scored exactly as if it followed its stem
+    alone. `targets[i][j]` lists (row whose logits predict the token, token) pairs.
+    """
+
+    ids: list[int]
+    positions: list[int]
+    allowed: npt.NDArray[np.bool_]
+    targets: list[list[list[tuple[int, int]]]]
+
+
+def tree(base: Sequence[int], stems: Sequence[tuple[list[int], list[list[int]]]]) -> Tree:
+    ids, positions, ancestors = [END_OF_TEXT, *base], list(range(len(base) + 1)), []
+    shared = list(range(len(ids)))
+    for i in shared:
+        ancestors.append(shared[: i + 1])
+    targets: list[list[list[tuple[int, int]]]] = []
+    for stem, continuations in stems:
+        if not stem or any(not c for c in continuations):
+            raise ValueError("empty stem or continuation")
+        path = list(shared)
+        for token in stem:
+            path.append(len(ids))
+            ancestors.append(list(path))
+            ids.append(token)
+            positions.append(len(path) - 1)
+        stem_path, row = list(path), []
+        for continuation in continuations:
+            branch, pairs = list(stem_path), []
+            for k, token in enumerate(continuation):
+                pairs.append((branch[-1], token))
+                if k < len(continuation) - 1:  # the last token is predicted, never input
+                    branch.append(len(ids))
+                    ancestors.append(list(branch))
+                    ids.append(token)
+                    positions.append(len(branch) - 1)
+            row.append(pairs)
+        targets.append(row)
+    if max(positions) + 2 > CONTEXT_TOKENS:
+        raise ValueError(f"prompt exceeds {CONTEXT_TOKENS} tokens ({max(positions) + 2})")
+    allowed = np.zeros((len(ids), len(ids)), dtype=bool)
+    for query, keys in enumerate(ancestors):
+        allowed[query, keys] = True
+    return Tree(ids, positions, allowed, targets)
+
+
 class LanguageModel:
-    """GPT-2 XL at the pinned revision, scored with a reused key-value cache."""
+    """GPT-2 XL at the pinned revision; one tree-masked forward pass per prefix."""
 
     def __init__(self, device: str = "cpu", threads: int = 4, dtype: str = "float16"):
         self.torch: Any = import_module("torch")
@@ -61,65 +118,59 @@ class LanguageModel:
         )
         self.tokenizer = tokenizers.Tokenizer.from_file(str(path / "tokenizer.json"))
         self.device = device
+        self.dtype = getattr(self.torch, dtype)
         self.model = (
-            transformers.AutoModelForCausalLM.from_pretrained(
-                path, dtype=getattr(self.torch, dtype)
-            )
+            transformers.AutoModelForCausalLM.from_pretrained(path, dtype=self.dtype)
             .to(device)
             .eval()
         )
+        self.description = dict(device=device, dtype=dtype, method=METHOD)
 
     def ids(self, text: str) -> list[int]:
         return list(self.tokenizer.encode(text, add_special_tokens=False).ids)
 
-    def forward(self, ids: list[int], cache: Any) -> Any:
-        tensor = self.torch.tensor([ids], dtype=self.torch.long, device=self.device)
-        return self.model(input_ids=tensor, cache=cache, use_cache=True)
-
-    @staticmethod
-    def truncate(cache: Any, length: int) -> None:
-        """Drop cached positions beyond `length` (transformers 5 takes a negative count)."""
-        extra = cache.get_seq_length() - length
-        if extra:
-            cache.crop(-extra)
+    def extension(self, head: str, tail: str) -> list[int]:
+        """Tokens that `tail` adds to `head`; tokenizing the joint text must extend `head`."""
+        first, joint = self.ids(head), self.ids(head + tail)
+        if joint[: len(first)] != first or len(joint) == len(first):
+            raise ValueError(f"{tail!r} does not extend the tokens of the text before it")
+        return joint[len(first) :]
 
     def score(
         self, prefix: str, stems: Sequence[tuple[str, Sequence[str]]]
     ) -> list[list[tuple[float, int]]]:
         torch = self.torch
-        base = self.ids(prefix)
-        results = []
+        layout = tree(
+            self.ids(prefix),
+            [
+                (
+                    self.extension(prefix, stem),
+                    [self.extension(prefix + stem, c) for c in continuations],
+                )
+                for stem, continuations in stems
+            ],
+        )
+        mask = torch.zeros(layout.allowed.shape, dtype=self.dtype)
+        mask[~torch.from_numpy(layout.allowed)] = torch.finfo(self.dtype).min
         with torch.inference_mode():
-            first = self.forward([END_OF_TEXT, *base], None)
-            cache = first.cache
-            start = cache.get_seq_length()
-            for stem, continuations in stems:
-                joint = self.ids(prefix + stem)
-                if joint[: len(base)] != base or len(joint) == len(base):
-                    raise ValueError(f"stem does not extend the prefix tokens: {stem!r}")
-                out = self.forward(joint[len(base) :], cache)
-                last = out.logits[0, -1:].float()
-                middle = cache.get_seq_length()
-                row = []
-                for continuation in continuations:
-                    full = self.ids(prefix + stem + continuation)
-                    if full[: len(joint)] != joint or len(full) == len(joint):
-                        raise ValueError(f"continuation does not extend the stem: {continuation!r}")
-                    if len(full) + 1 > CONTEXT_TOKENS:
-                        raise ValueError(
-                            f"prompt exceeds {CONTEXT_TOKENS} tokens ({len(full) + 1})"
-                        )
-                    tokens = full[len(joint) :]
-                    logits = last
-                    if len(tokens) > 1:
-                        more = self.forward(tokens[:-1], cache).logits[0].float()
-                        logits = torch.cat([last, more])
-                    logprobs = torch.log_softmax(logits, dim=-1)
-                    picked = logprobs[torch.arange(len(tokens)), torch.tensor(tokens)]
-                    row.append((float(picked.cpu().double().sum()), len(tokens)))
-                    self.truncate(cache, middle)
-                results.append(row)
-                self.truncate(cache, start)
+            logits = self.model(
+                input_ids=torch.tensor([layout.ids], device=self.device),
+                position_ids=torch.tensor([layout.positions], device=self.device),
+                attention_mask=mask[None, None].to(self.device),
+                use_cache=False,
+            ).logits[0]
+            pairs = [p for row in layout.targets for c in row for p in c]
+            rows = torch.tensor([r for r, _ in pairs], device=self.device)
+            tokens = torch.tensor([t for _, t in pairs], device=self.device)
+            picked = torch.log_softmax(logits[rows].float(), dim=-1)
+            values = picked[torch.arange(len(pairs), device=self.device), tokens].cpu().double()
+        results, offset = [], 0
+        for row in layout.targets:
+            scored = []
+            for c in row:
+                scored.append((float(values[offset : offset + len(c)].sum()), len(c)))
+                offset += len(c)
+            results.append(scored)
         return results
 
 
@@ -145,6 +196,7 @@ def precompute(
 ) -> Counter[str]:
     """Score every missing request for in-range events. Returns outcome counts, no scores."""
     policy = Policy(config.buffer_minutes, config.max_consensus_age_days)
+    cache.claim(scorer.description)
     done = cache.digests()
     counts: Counter[str] = Counter()
     began = time.monotonic()
