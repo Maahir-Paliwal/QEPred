@@ -96,16 +96,17 @@ def article_prompt_text(text: str) -> str:
 # this fixed keyword list, which covers the taxonomy and the earnings vocabulary.
 OWN_SOURCES = frozenset({"prnewswire", "sec-8k"})
 KEYWORDS = re.compile(
-    r"\b(guidance|outlook|forecasts?|raises?|raised|lifts?|cuts?|lowers?|lowered|"
-    r"slash(es|ed)?|trims?|warns?|warning|reaffirm\w*|beats?|miss(es|ed)?|upgrade[sd]?|"
+    r"\b(guidance|outlook|forecasts?|raises|raised|lifts|cuts|lowers|lowered|slash(es|ed)?|"
+    r"trims|warns?|warning|reaffirm\w*|beats?|miss(es|ed)?|tops estimates|upgrade[sd]?|"
     r"downgrade[sd]?|price target|outperform|underperform|demand|sales|revenue|profits?|"
-    r"earnings|margins?|costs?|inflation|tariffs?|shortages?|layoffs?|job cuts|strike|"
-    r"lawsuits?|sues?|sued|settle\w*|probe|investigation|antitrust|recall\w*|fined?|"
-    r"penalty|acquir\w+|acquisition|merger|takeover|buyout|divest\w*|spin-?off|ceo|cfo|"
-    r"chief executive|resign\w*|steps down|appoint\w*)\b",
+    r"margins?|costs?|inflation|tariffs?|shortages?|layoffs?|job cuts|"
+    r"lawsuits?|sues|sued|settle[sd]?|settlement|probe|investigation|antitrust|recall\w*|"
+    r"fined|penalty|acquir(e|es|ed|ing)|acquisition|merger|takeover|buyout|divest\w*|"
+    r"spin-?off|steps down|step down|resign\w*|appoint\w*|successor|ousted|names new|"
+    r"new (ceo|cfo|chief))\b",
     re.IGNORECASE,
 )
-PREFILTER_VERSION = "own-sources+keywords-v1"
+PREFILTER_VERSION = "own-sources+keywords-v2"
 
 
 def relevant(article: Article) -> bool:
@@ -125,7 +126,6 @@ def method_identity(model: ExtractInfo, dtype: str, device: str) -> str:
         verbalisers=[v for _, v, _ in TAXONOMY],
         content_free=list(CONTENT_FREE),
         max_text_tokens=MAX_TEXT_TOKENS,
-        prefilter=PREFILTER_VERSION,
         dtype=dtype,
         device=device,
     )

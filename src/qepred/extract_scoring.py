@@ -30,6 +30,7 @@ from .encoding import article_text, text_id
 from .extract import (
     CONTENT_FREE,
     MAX_TEXT_TOKENS,
+    PREFILTER_VERSION,
     TAXONOMY,
     ExtractInfo,
     article_prompt_text,
@@ -41,16 +42,22 @@ from .extract import (
     save_signals,
 )
 
-# Provenance of the approved scoring model (docs/news/news-llm-extract.md). The model card
+# Provenance of the scoring models (docs/news/news-llm-extract.md). The model card
 # says WebText "cuts off at the end of 2017"; pages were fetched before training, so the
 # paper's publication on 2019-02-14 is used as a conservative upper bound.
-GPT2_XL = ExtractInfo(
-    model="openai-community/gpt2-xl",
-    revision="15ea56dee5df4983c59b2538573817e1667135e2",
-    license="MIT (OpenAI modified MIT)",
-    training_data_end=datetime.fromisoformat("2019-02-14T00:00:00+00:00"),
-    released_at=datetime.fromisoformat("2019-11-05T00:00:00+00:00"),
-)
+GPT2 = {
+    name: ExtractInfo(
+        model=f"openai-community/{name}",
+        revision=revision,
+        license="MIT (OpenAI modified MIT)",
+        training_data_end=datetime.fromisoformat("2019-02-14T00:00:00+00:00"),
+        released_at=datetime.fromisoformat(released),
+    )
+    for name, revision, released in (
+        ("gpt2-large", "32b71b12589c2f8d625668d2335a01cac3249519", "2019-08-20T00:00:00+00:00"),
+        ("gpt2-xl", "15ea56dee5df4983c59b2538573817e1667135e2", "2019-11-05T00:00:00+00:00"),
+    )
+}
 SUFFIX = "\nSignal:"
 
 
@@ -89,7 +96,7 @@ class Scorer:
         self.device = device
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(model, revision=revision)
         self.model = transformers.AutoModelForCausalLM.from_pretrained(
-            model, revision=revision, dtype=getattr(self.torch, dtype)
+            model, revision=revision, dtype=getattr(self.torch, dtype), use_safetensors=True
         ).to(device)
         self.model.eval()
         self.labels = []
@@ -153,7 +160,7 @@ def length_batches(tokens: dict[str, list[int]], size: int) -> list[list[str]]:
 def precompute(
     files: Sequence[Path],
     cache: Path,
-    model: ExtractInfo = GPT2_XL,
+    model: ExtractInfo = GPT2["gpt2-large"],
     device: str = "cpu",
     dtype: str = "float32",
     threads: int = 4,
@@ -181,6 +188,7 @@ def precompute(
             content_free_probabilities=scorer.content_free.tolist(),
             verbaliser_ids=scorer.labels,
             prefix_tokens=len(scorer.prefix),
+            prefilter=PREFILTER_VERSION,
         )
         save_method(conn, identity, description)
         conn.commit()
@@ -204,8 +212,9 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("articles", type=Path, nargs="+", help="news_articles.jsonl files")
     parser.add_argument("cache", type=Path, help="SQLite signal cache")
+    parser.add_argument("--model", default="gpt2-large", choices=sorted(GPT2))
     parser.add_argument("--device", default="cpu", help="torch device: cpu or mps")
-    parser.add_argument("--dtype", default="float32", choices=["float32", "float16"])
+    parser.add_argument("--dtype", default="float32", choices=["float32", "float16", "bfloat16"])
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--limit", type=int, help="score at most this many (benchmarking)")
@@ -214,6 +223,7 @@ def main() -> None:
     count = precompute(
         args.articles,
         args.cache,
+        model=GPT2[args.model],
         device=args.device,
         dtype=args.dtype,
         threads=args.threads,
