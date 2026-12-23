@@ -224,6 +224,9 @@ COMPARISONS = (
     ("median_shift", "pls_full"),
     ("firm_bias", "pls_full"),
     ("pls_full", "pls_weighted"),
+    ("firm_bias", "pls_residual"),
+    ("median_shift", "pls_residual"),
+    ("pls_full", "pls_residual"),
 )
 # Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
 PROBABILISTIC = (
