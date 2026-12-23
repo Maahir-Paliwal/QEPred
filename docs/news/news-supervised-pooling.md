@@ -150,3 +150,128 @@ So each XGBoost PLS model has 10 candidates against `full`'s 6, and `linear_pls_
   windows stay missing.
 - All models are fitted and pickled in `runner.freeze` with the other baselines, before
   any holdout feature is built.
+
+## Validation results (2024, 78 events, 25 companies)
+
+Development run `artifacts/news-supervised-pooling-dev` on archive `v0-2026-12-22d` with
+`data/designs/v0_final.json`, unchanged. Validation selected k and depth and fitted the
+calibrators, so these are development diagnostics, not evidence. Gains are base minus
+candidate, so positive favours the candidate. Intervals are 95% company-clustered
+bootstrap intervals from `comparisons.json` (2,000 draws).
+
+### Point accuracy and beat probabilities
+
+| Model | EPS MAE | EPS Brier | EPS AUC | Revenue MAE | Revenue Brier | Revenue AUC |
+|---|---:|---:|---:|---:|---:|---:|
+| `median_shift` | 0.14487 | 0.1147 | 0.500 | 0.02206 | 0.2025 | 0.500 |
+| `firm_bias` | 0.13396 | 0.1178 | 0.521 | 0.02206 | 0.1983 | 0.617 |
+| `fundamentals` | 0.15810 | 0.1044 | 0.726 | 0.02269 | 0.1981 | 0.610 |
+| `full` | 0.14398 | 0.1095 | 0.650 | 0.02230 | 0.2025 | 0.498 |
+| `linear_full` | 0.14144 | 0.1091 | 0.676 | 0.02184 | 0.1854 | 0.700 |
+| `pls_full` | 0.15484 | 0.0993 | 0.706 | 0.02184 | 0.1988 | 0.609 |
+| `pls_no_early` | 0.15684 | 0.1011 | 0.701 | 0.02173 | 0.1894 | 0.656 |
+| `pls_weighted` | 0.15671 | 0.1004 | 0.728 | 0.02145 | 0.1984 | 0.594 |
+| `linear_pls_full` | 0.14133 | 0.1096 | 0.628 | 0.02151 | 0.1766 | 0.741 |
+
+Brier scores of the learned models are flattered by validation calibration; the naive
+baselines' probabilities use training data only.
+
+### Paired MAE gains
+
+| Comparison | EPS gain [company 95%] | Companies improved | Revenue gain [company 95%] | Companies improved |
+|---|---|---:|---|---:|
+| `pls_full` vs `fundamentals` | +0.0033 [−0.0130, +0.0209] | 14/25 | +0.00085 [−0.00138, +0.00281] | 16/25 |
+| `pls_full` vs `full` | −0.0109 [−0.0249, +0.0029] | 7/25 | +0.00046 [−0.00210, +0.00287] | 12/25 |
+| `pls_full` vs `pls_no_early` | +0.0020 [−0.0087, +0.0110] | 15/25 | −0.00011 [−0.00206, +0.00175] | 13/25 |
+| `linear_pls_full` vs `linear_fundamentals` | 0 (identical forecasts) | 0/25 | +0.00014 [−0.00007, +0.00033] | 17/25 |
+| `pls_full` vs `median_shift` | −0.0100 [−0.0519, +0.0220] | 11/25 | +0.00022 [−0.00214, +0.00276] | 13/25 |
+| `pls_full` vs `firm_bias` | −0.0209 [−0.0671, +0.0160] | 10/25 | +0.00022 [−0.00214, +0.00276] | 13/25 |
+| `pls_weighted` vs `pls_full` | −0.0019 [−0.0057, +0.0019] | 12/25 | +0.00040 [−0.00029, +0.00109] | 15/25 |
+
+Every interval includes zero. On EPS, `pls_full` is worse than `full` by about a cent
+(7 of 25 companies improve) and loses to `firm_bias`; `linear_pls_full`'s L1 penalty
+zeroed every PLS score, so its EPS forecasts equal `linear_fundamentals`'. On revenue all
+PLS models are marginally ahead of their references, within noise. Relevance weighting
+(Part B) changes nothing detectable. By the decision rules in
+[baselines §8](../baselines.md), there is **no evidence on validation** that PLS
+components add to fundamentals, to PCA components or to a constant bias correction.
+
+### Selected settings
+
+| Model | EPS | Revenue |
+|---|---|---|
+| `pls_full` | k = 6 (grid edge), depth 2 | k = 1 (grid edge), depth 4 |
+| `pls_no_early` | k = 2, depth 2 | k = 3, depth 4 |
+| `pls_weighted` | k = 2, depth 2 | k = 1 (grid edge), depth 4 |
+| `linear_pls_full` | k = 1 (edge), α = 0.1, all PLS coefficients zero | k = 2, α = 0.1 |
+
+The grid was not widened. Validation MAE varies little across k (EPS 0.155–0.166 at
+depth 2), so the choice of k is mostly noise.
+
+### What the projections learn
+
+Correlation of each component with the clipped training surprise, pooled over
+windows (`selection.json`, training rows only):
+
+| | Component 1 | 2 | 3 |
+|---|---:|---:|---:|
+| EPS, in-sample (full fit) | 0.43 | 0.35 | 0.20 |
+| EPS, out-of-fold | 0.33 | 0.11 | 0.28 |
+| Revenue, in-sample | 0.35 | 0.22 | 0.14 |
+| Revenue, out-of-fold | 0.08 | 0.19 | −0.11 |
+
+Cross-fitting matters: in-sample correlations overstate the out-of-fold ones, badly
+for revenue. The EPS component 1 keeps a real out-of-fold correlation of 0.33 across
+years, but the headline loadings show why it does not help:
+
+Scoring all 392,387 distinct training-period (2019-09-22 to 2023-12-31) article texts
+with the full-training `pls_full` component 1:
+
+- **EPS, highest:** Google product and search headlines ("Google brings contextual
+  search suggestions… to Chrome", "Google Photos gets new search, map view"), Amazon
+  search. **Lowest:** Boeing 737 MAX and airline-fleet headlines. Highest company means:
+  GOOGL, AMZN, MSFT, AAPL; lowest: HON, XOM, PEP, MRK, UNP.
+- **Revenue, highest:** Apple devices, Nvidia and semiconductor analyst pieces.
+  **Lowest:** Boeing 737 MAX groundings and Union Pacific rail headlines. Highest company
+  means: NVDA, PEP, KO, INTC, AAPL; lowest: BA, XOM, UNP, VZ, UNH.
+- Company identity explains 20% (EPS) and 34% (revenue) of the variance of
+  article-level component-1 scores, and more of window pools, which average out
+  within-company noise. The relevance-weighted projection loads on the same headlines.
+
+So the most surprise-covariant direction is still **firm and sector identity**: big
+tech had large positive USD EPS surprises in 2020–2023 and Boeing negative ones. PLS
+rediscovers the firm-level bias that `firm_bias` and the prior-surprise features already
+encode, which is why it adds nothing to them. It does not find event-specific news
+content.
+
+## Limitations and next steps
+
+- Validation has 78 events and has been used many times; the PLS grid adds four
+  candidates per XGBoost model. Nothing here is test evidence.
+- **Part C (learned attention pooling) was not run.** It needs article-level vectors in
+  every `Observation` (the pipeline keeps only window means), which means changes to the
+  shared `news.py`/`dataset.py` data contract and a large memory increase. It would also add
+  another learned layer on 340 events after fixed relevance weighting showed no effect.
+- The supervised signal is dominated by between-firm differences. A natural follow-up,
+  not run here, is to fit the projection on the surprise **after removing the firm's
+  prior-surprise level** (for example the training `firm_bias` residual, or within-firm
+  demeaned surprises), so the directions must explain within-firm, event-to-event
+  variation. EPS surprises in USD per share also scale with the share price; a
+  price-scaled EPS target would stop high-EPS firms dominating the covariance.
+- The weighted pools use a single fixed weighting (×3 company sources, |sentiment| +
+  0.05). Other fixed weightings were not tried, so that validation is not mined further.
+- `articles_as_of` includes an article stamped exactly at the cutoff
+  (`published <= cutoff`). The shared spec asks for "at or after the cutoff is
+  excluded"; this branch keeps the existing inclusive rule so existing models stay
+  byte-identical, and tests the strictly-after case. The PM should decide whether the
+  boundary should be strict.
+
+## Reproducibility checks
+
+- A repeat run (`artifacts/news-supervised-pooling-dev-repeat`) gave byte-identical
+  `model_predictions.jsonl` rows for every model, an identical `metrics.json` and the
+  same `models_sha256`.
+- Every existing model's rows in `validation/model_predictions.jsonl` are byte-identical
+  to the reference run `artifacts/v0-freeze-2026-12-23`, and so are their
+  `selection.json` entries. Only `models_sha256` changes, because `models.pkl` gains the
+  PLS models.
