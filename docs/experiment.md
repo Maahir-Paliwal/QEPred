@@ -136,6 +136,7 @@ test if a person has already inspected that period.
 | `sentiment_all`, `sentiment_no_early`, `sentiment_decay` | Linear quantile and logistic regressions on the firm four-quarter mean surprise and a count-weighted mean sentiment over all windows, the reclustered middle and late windows, or recency weights chosen on validation. |
 | `pls_full`, `pls_no_early`, `pls_weighted` | `full` (or `no_early`) with PLS scores of the window pools in place of PCA components: one projection per target fitted on stacked training pools, cross-fitted by calendar year for training rows. `pls_weighted` uses fixed relevance-weighted pools ([supervised pooling](news/news-supervised-pooling.md)). |
 | `linear_pls_full` | `linear_full`'s learner on `pls_full`'s inputs and projection. |
+| `proj_signals`, `proj_full`, `proj_no_early` | L1 linear quantile and logistic models on news scored by a ridge projection learned from article-level next-session market-adjusted returns: the firm four-quarter mean surprise, or the `linear_fundamentals` inputs, plus the mean projected score and story count per window and overall. `proj_no_early` uses the reclustered middle and late windows only. Training rows use a projection fitted without their own news years ([return projection](news/news-return-projection.md)). |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each

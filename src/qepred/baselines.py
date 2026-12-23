@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 from sklearn.decomposition import PCA
@@ -316,6 +316,7 @@ def coefficients(
 
 @dataclass
 class LinearModel:
+    kind: ClassVar[str] = "linear"
     name: str
     target: Target
     pca: PCA | None
@@ -346,6 +347,10 @@ class LinearModel:
 
     def unseen(self, rows: list[Observation]) -> int:
         return self.preprocessor.unseen(self.inputs(rows))
+
+    def details(self) -> dict[str, object]:
+        """Extra selection details for subclasses with their own inputs."""
+        return {}
 
 
 def beat_classifier(z: Array, y: Array, alpha: float, seed: int) -> LogisticRegression:
@@ -708,7 +713,7 @@ def describe(model: Reference, config: Design) -> dict[str, object]:
     if isinstance(model, FirmBias):
         return {"kind": "firm_bias", **firm_report(model, config)}
     if isinstance(model, LinearModel):
-        return {"kind": "linear", **linear_report(model, config)}
+        return {"kind": model.kind, **linear_report(model, config), **model.details()}
     return {"kind": "sentiment", **sentiment_report(model, config)}
 
 
