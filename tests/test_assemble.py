@@ -118,6 +118,13 @@ def raw(tmp_path):
     av = root / "alphavantage"
     jsonl(av / "reported.jsonl", reported)
     jsonl(av / "consensus_snapshots.jsonl", consensus)
+    jsonl(
+        av / "estimates.jsonl",
+        [
+            dict(company=COMPANY, period_end=str(end), eps_days_ago={"7": 0.6, "30": 0.6})
+            for _, _, end, _, _ in QUARTERS
+        ],
+    )
     (av / "run.json").write_text(json.dumps({"run_at": RETRIEVED.isoformat()}))
     (av / "cache").mkdir()
     (av / "cache" / f"EARNINGS_{TICKER}.json").write_text(
@@ -267,3 +274,25 @@ def test_provider_eps_is_public_with_the_release_not_the_evening_filing():
         evening
     )
     assert public_at(dict(accepted=None, earnings_timestamp=None)) is None
+
+
+def test_quality_rules_exclude_consensus_and_labels_with_reasons(tmp_path, raw, monkeypatch):
+    universe, inputs, find, _ = raw
+    estimates = inputs.alphavantage / "estimates.jsonl"
+    rows = [json.loads(line) for line in estimates.read_text().splitlines()]
+    rows[1]["eps_days_ago"]["7"] = 0.7  # Q2's average 0.6 is 14% below its own 7-day value
+    jsonl(estimates, rows)
+    q1 = (COMPANY, 2019 * 4 + 1)
+    monkeypatch.setattr(
+        "qepred.assemble.gaap_labels", lambda quarters: {q1: "provider_basis_switch_gaap: test"}
+    )
+    db, _, audit = build(tmp_path, raw)
+    q2 = (COMPANY, 2019 * 4 + 2)
+    assert db.consensus[q2] == [] and db.consensus[q1]
+    [a] = [r for r in audit if r.get("rule") == "A"]
+    assert a["table"] == "consensus_snapshots" and a["kind"] == "excluded"
+    assert a["fiscal_quarter"] == 2 and "7-day value 0.7" in a["reason"]
+    [c] = [r for r in audit if r.get("rule") == "C-switch"]
+    assert c["table"] == "earnings_events" and c["reason"].startswith("EPS label:")
+    assert db.events[q1].eps is None and db.events[q1].revenue is not None
+    assert db.financials[q1][0].eps == pytest.approx(0.61 * 4)  # feature inputs are kept

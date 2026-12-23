@@ -4,9 +4,9 @@ from datetime import UTC, date, datetime, time, timedelta
 import pytest
 
 from qepred.alphavantage import Response
-from qepred.avcollect import normalize
+from qepred.avcollect import gaap_equality, normalize, split_scales
 from qepred.collect import Issuer
-from qepred.contracts import Consensus, Event
+from qepred.contracts import Basis, Consensus, Event, Financial
 from qepred.estimates import (
     Reported,
     basis,
@@ -439,8 +439,9 @@ def test_normalize_builds_contract_valid_consensus():
         },
     )
     known: list[Period] = periods(FACTS)
+    scales = {(q.start, q.end): 1.0 for q in known}
     est_rows, rep_rows, snaps = normalize(
-        issuer, est, earn, [at("2025-05-20T10:05:00+00:00")], known, 5
+        issuer, est, earn, [at("2025-05-20T10:05:00+00:00")], known, 5, scales
     )
     assert len(est_rows) == 2 and len(rep_rows) == 1 and len(snaps) == 1
     future = est_rows[1]
@@ -477,6 +478,49 @@ def test_consensus_is_withheld_when_the_release_is_unverified():
         assert rep_rows[0]["agreement"] == agreement and snaps == []
         assert "snapshot_withheld_unverified_release" in est_rows[0]["flags"]
         assert est_rows[0]["eps"] is not None  # the raw estimate row is kept
+
+
+def test_gaap_equality_compares_on_the_provider_split_basis():
+    # Walmart 2023-04: provider 0.21 is GAAP 0.62 restated for the later 3-for-1 split.
+    assert gaap_equality(0.21, 0.62, 3.0) == (True, None)
+    assert gaap_equality(0.0559, 0.17, 3.0) == (True, None)
+    assert gaap_equality(0.62, 0.62, 3.0) == (False, None)  # the old comparison said equal
+    assert gaap_equality(0.21, 0.62, None) == (None, "gaap_split_scale_unknown")
+    assert gaap_equality(None, 0.62, 3.0) == (None, None)
+
+
+def test_split_scales_use_the_latest_quarter_basis():
+    def row(start, end, factor):
+        return Financial(
+            company="c",
+            source="sec_companyfacts",
+            source_id=f"c:{start}",
+            effective_timestamp=at(f"{end}T21:00:00+00:00"),
+            retrieval_timestamp=RETRIEVED,
+            fiscal_year=int(end[:4]),
+            fiscal_quarter=1,
+            period_start=date.fromisoformat(start),
+            period_end=date.fromisoformat(end),
+            basis=Basis(
+                currency="USD",
+                unit="ones",
+                duration="quarter",
+                eps_basis="GAAP",
+                shares="diluted",
+                revenue_basis="GAAP",
+                split_basis=f"c:as-filed:x{factor:g}",
+            ),
+            eps=1.0,
+            revenue=1.0,
+        )
+
+    scales = split_scales([row("2023-01-01", "2023-03-31", 1), row("2024-01-01", "2024-03-31", 3)])
+    assert scales == {
+        "c": {
+            (date(2023, 1, 1), date(2023, 3, 31)): 3.0,
+            (date(2024, 1, 1), date(2024, 3, 31)): 1.0,
+        }
+    }
 
 
 def test_unparseable_numbers_raise():

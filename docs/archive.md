@@ -209,7 +209,7 @@ reason totals. Records carry no flag field, so the audit is where the §14 flags
 | `companies` | Universe issuers with Alpha Vantage, SEC and sector data. Sectors come from a hand-maintained GICS map. Megacap means the four largest by market capitalisation at 2019-12-31 (AAPL, MSFT, AMZN, GOOGL). Records are dated `--universe-as-of` (default 2018-01-01) so that the runner accepts the universe; membership was in fact chosen in 2026 (survivorship-biased, §14). |
 | `earnings_events` | One per Alpha Vantage reported quarter mapped to an SEC period. `earnings_timestamp` is the 8-K item 2.02 acceptance that `collect.releases` matches to the provider date, or its EDGAR publication at 06:00 ET when a pre-market release's 8-K was filed after 17:30 the evening before. Excluded: provisional releases, `earlier_item_202_filing`, and any provider time that disagrees with the filing, including releases during the session. `schedule_known_at` is midnight ET seven days before the release date (`schedule_assumed`). EPS is provider adjusted EPS; revenue is the original SEC vintage. The record is effective once both are public, usually at the 10-Q or 10-K. |
 | `quarterly_financials` | Every SEC vintage with the quarter's provider EPS, effective at the later of the filing and the release. `diluted_shares` is null because as-filed share counts and provider EPS can sit on different split bases. |
-| `consensus_snapshots` | The Alpha Vantage records for kept events, flagged preliminary and undated. |
+| `consensus_snapshots` | The Alpha Vantage records for kept events, flagged preliminary and undated, less those failing quality rule A or B below. |
 | `market_prices` | Copied from `--prices`, `Price` records for universe companies and `SPY`. Without it, market features are missing. |
 | `news_articles` | Disclosures plus optional GDELT `Article` records. A version modified after the cutoff of the event window it was published in is dropped and audited (§14). |
 | `news_retrievals` | One receipt per event with a kept previous event, from that release to the cutoff. It fails when the disclosures collection or the GDELT receipts do not cover the whole window, so such events are excluded. `article_count` counts distinct article IDs left in the window, as `news.articles_as_of` does. |
@@ -221,6 +221,35 @@ multiplies provider EPS by the ratio of the company's latest SEC split epoch to 
 quarter's, recovering EPS as reported, and labels events, financials and consensus with the
 quarter's SEC `split_basis`. Quarters across a split then have different bases, so up to
 four events after a split lose their history and are excluded.
+
+**Quality rules (§14).** [quality.py](../src/qepred/quality.py) holds four outcome-free
+rules, with thresholds chosen on events whose cutoff is before 2025-01-01 05:00 UTC and frozen
+as constants. Each exclusion is an `excluded` audit row with a `rule` field and the measured
+values in its reason; nothing is replaced or imputed.
+
+- **A, self-consistency.** A snapshot whose average EPS departs from Alpha Vantage's own
+  7-days-ago value by more than 8%, relative to max(|7-day value|, $0.25), is excluded
+  whole, EPS and revenue. A 7-day value on the previous quarter's split basis is converted
+  first (Alphabet 2022 Q2: 26.25 before the 20-for-1 split against 1.30).
+- **B, plausibility.** Against the last four events whose actuals were public at the
+  snapshot's cutoff: consensus revenue outside 0.5 to 2 times their mean revenue, or
+  |consensus EPS| more than 3 times max(their largest |EPS| on this quarter's split basis,
+  $0.50), excludes the snapshot. It catches Pfizer 2021 Q4 and 2022 Q3 (EPS 15.52, revenue
+  $231B).
+- **C, EPS basis.** For a company whose provider EPS differed from SEC diluted GAAP EPS in
+  more than 85% of its comparable quarters before 2025, a quarter where they agree (within
+  half a cent, on the provider's split basis, `reported.jsonl` `eps_equals_gaap`) loses its
+  EPS label.
+- **C-switch, provider basis switch.** Four or more consecutive comparable quarters equal to
+  GAAP, after eight comparable quarters that differed in more than 85% of cases, lose their
+  EPS labels (`provider_basis_switch_gaap`), with any Q4 inside the run that has no SEC
+  value to compare. It catches Walmart from fiscal 2022 Q1, where Alpha Vantage switched to
+  GAAP EPS, but also Procter & Gamble 2021 Q3 to 2024 Q1 and Starbucks 2024 Q1 to 2025 Q1,
+  whose adjusted EPS genuinely equalled GAAP. Equality alone cannot tell them apart.
+
+A label excluded by C or C-switch sets the event's `eps` to null; its revenue stays, and the
+quarter's EPS in `quarterly_financials` is kept as a feature input. The dataset then excludes
+the event as `missing actual`, and the next event as a missing previous surprise.
 
 The archive is built for `buffer_minutes: 5`, the cutoff at which Alpha Vantage consensus is
 assumed effective and news receipts end. With GDELT, each receipt must cover the window with
