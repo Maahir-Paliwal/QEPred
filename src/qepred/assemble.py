@@ -43,9 +43,11 @@ from .contracts import (
     Financial,
     Key,
     Price,
+    Quarter,
     Retrieval,
     Source,
 )
+from .quality import HISTORY, Comparison, gaap_labels, plausibility, self_consistency
 from .timing import ET, Excluded, cutoff
 from .wayback import Client, Stopped
 
@@ -154,7 +156,7 @@ def release_problem(row: dict[str, Any], found: ReleaseTime | None) -> str | Non
     return None
 
 
-def factor(row: Financial) -> float:
+def factor(row: Quarter) -> float:
     return float(row.basis.split_basis.rsplit(":x", 1)[1])
 
 
@@ -175,6 +177,39 @@ def as_filed(original: Financial, latest: Financial) -> tuple[Basis, float]:
         revenue_basis="GAAP",
         split_basis=original.basis.split_basis,
     ), factor(latest) / factor(original)
+
+
+def consensus_problem(
+    c: Consensus, event: Event, company_events: list[Event], week_ago: float | None
+) -> tuple[str, str] | None:
+    """The quality rule a consensus snapshot fails (A or B, §14), with its reason."""
+    earlier = sorted(
+        (e for e in company_events if e.period_end < event.period_end), key=lambda e: e.period_end
+    )
+    scales = [factor(earlier[-1]) / factor(event)] if earlier else []
+    problem = self_consistency(c.eps, week_ago, scales)
+    if problem:
+        return "A", f"consensus self-consistency: {problem}"
+    visible = [e for e in earlier if e.effective_timestamp <= c.effective_timestamp]
+    trailing = [
+        (None if e.eps is None else e.eps * factor(e) / factor(event), e.revenue)
+        for e in visible[-HISTORY:]
+    ]
+    problem = plausibility(c.eps, c.revenue, trailing)
+    return ("B", f"consensus implausible against trailing actuals: {problem}") if problem else None
+
+
+def gaap_comparisons(reported: list[dict[str, Any]], since: date) -> list[Comparison]:
+    return [
+        Comparison(
+            (r["company"], r["fiscal_year"] * 4 + r["fiscal_quarter"]),
+            date.fromisoformat(r["period_end"]),
+            stamp(r.get("cutoff")),
+            r.get("eps_equals_gaap"),
+        )
+        for r in reported
+        if r["fiscal_year"] is not None and date.fromisoformat(r["period_end"]) >= since
+    ]
 
 
 def events(
@@ -528,6 +563,14 @@ def assemble(
         )
     names = {c.company for c in companies}
 
+    week_ago = {
+        (r["company"], r["period_end"]): r["eps_days_ago"].get("7")
+        for r in lines(av / "estimates.jsonl")
+        if r["period_end"]
+    }
+    by_company: dict[str, list[Event]] = defaultdict(list)
+    for e in all_events.values():
+        by_company[e.company].append(e)
     consensus = []
     for c in consensus_all:
         if c.company not in names:
@@ -546,8 +589,23 @@ def assemble(
             audit.add("consensus_snapshots", "flag", "split basis relabelled as filed", c)
         if c.basis != event.basis:
             audit.add("consensus_snapshots", "flag", "basis differs from event", c)
+        quality = consensus_problem(
+            c, event, by_company[c.company], week_ago.get((c.company, str(c.period_end)))
+        )
+        if quality:
+            audit.add("consensus_snapshots", "excluded", quality[1], c, rule=quality[0])
+            continue
         audit.add("consensus_snapshots", "flag", "preliminary, undated (§14)", c)
         consensus.append(c)
+    for company in names:
+        provider = [r for r in reported_all if r["company"] == company]
+        for key, reason in gaap_labels(gaap_comparisons(provider, since)).items():
+            event = all_events.get(key)
+            if event is None or event.eps is None:
+                continue
+            rule = "C-switch" if reason.startswith("provider_basis_switch_gaap") else "C"
+            all_events[key] = event.model_copy(update={"eps": None})
+            audit.add("earnings_events", "excluded", f"EPS label: {reason}", event, rule=rule)
 
     spans = windows(all_events)
     articles = [
@@ -612,6 +670,7 @@ def assemble(
             universe,
             av / "reported.jsonl",
             av / "consensus_snapshots.jsonl",
+            av / "estimates.jsonl",
             inputs.sec_financials / "quarterly_financials.jsonl",
             inputs.sec_financials / "restated_financials.jsonl",
             inputs.disclosures / "news_articles.jsonl",
