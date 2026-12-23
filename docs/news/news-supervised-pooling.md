@@ -275,3 +275,35 @@ content.
   to the reference run `artifacts/v0-freeze-2026-12-23`, and so are their
   `selection.json` entries. Only `models_sha256` changes, because `models.pkl` gains the
   PLS models.
+
+## Feedback round: firm-demeaned PLS (`pls_residual`)
+
+**Designed after seeing validation diagnostics.** The PM requested this variant after the
+results above showed PLS component 1 encoding firm identity. Its design responds to
+what validation showed, so its validation numbers are even weaker evidence than those
+above. The design below was committed before its first development run.
+
+- **Target:** the training surprise minus the firm's own point-in-time level,
+  `mean_{t}_surprise_last_4q` with fallback to `previous_{t}_surprise` (the inputs
+  `firm_bias` reads), then clipped to training 1st/99th percentiles and centred as for
+  `pls_full`.
+- **Inputs:** each window pool (mean pools, `all` subset) minus the mean of the same
+  firm's pools for that window at strictly earlier cutoffs, drawn from rows available to
+  the run: training rows for training rows; training plus earlier validation rows for
+  validation rows (the frozen model stores training and validation pools, inputs only,
+  so the same rule extends to the test). At least two earlier nonempty pools for that
+  window are required; otherwise the input is missing, never zero. Standardized as now.
+- **Projection:** PLS cross-fitted by calendar year exactly as `pls_full`; k grid
+  [1, 2, 3, 4, 6]. A fit whose clipped target is constant over its pools is not made
+  and its scores stay missing (this happens only in fixtures; recorded in
+  `selection.json` as a fold with `pairs: null` or `fitted: false`).
+- **Stage two:** point = `firm_bias` point + an L1 linear median regression of the
+  residual (surprise − `firm_bias` point) on the 3k window scores (k per window), after
+  the existing training preprocessor (missingness indicator, median fill, clipping,
+  scaling). q10 and q90 the same way at the chosen α. k and α (the existing `alphas`
+  grid) are chosen jointly by validation MAE of the point; ties go to larger α, then
+  fewer components. **Beat probability: `firm_bias`'s training-only beta-binomial firm
+  rate**, so Brier and AUC equal `firm_bias`'s by construction; only the point and
+  interval test the news.
+- **Comparisons appended:** `pls_residual` vs `firm_bias` (key), vs `median_shift`, vs
+  `pls_full`.
