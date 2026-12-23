@@ -19,6 +19,7 @@ from tests.fixtures.companyfacts import (
     M9,
     Q1,
     Q2,
+    Q3,
     Q4,
     SHARES,
     M,
@@ -295,3 +296,60 @@ def test_sixteen_week_fourth_quarter_is_derived():
     ]
     q4 = quarter(build({"Revenues": revenue}).original, year[1])
     assert (q4.fiscal_quarter, q4.period_start, q4.revenue) == (4, date(2019, 5, 13), 150 * M)
+
+
+RFC = "RevenueFromContractWithCustomerExcludingAssessedTax"
+
+
+def switched(prior_year_in_k1):
+    """10-Qs and the earlier 10-K tag RFC; the 10-K k1 tags Revenues, including the prior year."""
+    concepts = base()
+    concepts[RFC] = [r for r in concepts.pop("Revenues") if r["accn"] != "k1"]
+    concepts["Revenues"] = [
+        row(FY, 460 * M, "k1"),
+        row(("2018-01-01", "2018-12-31"), prior_year_in_k1, "k1"),
+    ]
+    return concepts
+
+
+def build_switched(concepts):
+    # secfacts.periods supplies Q4: no single concept has both its year and nine months here.
+    quarters = [tuple(date.fromisoformat(d) for d in q) for q in (Q1, Q2, Q3, Q4)]
+    reference = {q: (2019, n) for n, q in enumerate(quarters, 1)}
+    return build(concepts, units={RFC: "USD"}, reference=reference)
+
+
+def test_q4_revenue_bridges_concepts_when_the_prior_year_matches():
+    result = build_switched(switched(380 * M))  # k0 reported 2018 as 380 under RFC
+    q4 = quarter(result.original, Q4[1])
+    assert q4.revenue == 130 * M
+    [flag] = [n for n in notes(result, "flag", Q4[1]) if "bridged" in n]
+    assert flag.startswith(f"revenue_concept_bridged: subtracted {RFC}: prior year")
+    [p] = [p for p in result.provenance if p.source_id == q4.source_id]
+    assert p.bridged == {"revenue": RFC} and p.derived == {"revenue": ["k1", "q3"]}
+    assert p.concepts["revenue"] == "Revenues"
+
+
+def test_q4_revenue_bridges_concepts_when_a_filing_reports_both():
+    concepts = switched(350 * M)  # the prior year differs, but q2 reports Q2 under both
+    concepts["Revenues"].append(row(Q2, 110.2 * M, "q2"))  # within 0.5%
+    result = build_switched(concepts)
+    assert quarter(result.original, Q4[1]).revenue == 130 * M
+    assert any("q2 reports both for 2019-04-01..2019-06-30" in n for n in notes(result, "flag"))
+
+
+def test_q4_revenue_stays_missing_without_equivalence_evidence():
+    result = build_switched(switched(350 * M))  # the 10-K recast the prior year: other measure
+    assert quarter(result.original, Q4[1]) is None
+    [reason] = notes(result, "excluded", Q4[1])
+    assert f"no earlier year-to-date Revenues to subtract; {RFC} is not evidenced" in reason
+
+
+def test_q4_revenue_bridge_ignores_later_evidence_and_disagreeing_filings():
+    later = switched(350 * M)
+    later["Revenues"].append(row(Q1, 100 * M, "b1"))  # both reported, but after the 10-K
+    later[RFC].append(row(Q1, 100 * M, "b1"))
+    assert quarter(build_switched(later).original, Q4[1]) is None
+    apart = switched(380 * M)
+    apart["Revenues"].append(row(Q2, 112 * M, "q2"))  # q2 reports both 1.8% apart
+    assert quarter(build_switched(apart).original, Q4[1]) is None

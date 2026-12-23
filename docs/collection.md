@@ -421,7 +421,7 @@ The issuer list uses the same fields as the consensus collector. Responses are c
 | --- | --- |
 | `quarterly_financials.jsonl` | One `Financial` record per quarter: the original vintage |
 | `restated_financials.jsonl` | Later vintages that changed a value, each a `Financial` record |
-| `provenance.jsonl` | Per record: filing, form, acceptance time, concept per field, derivations, missing reasons |
+| `provenance.jsonl` | Per record: filing, form, acceptance time, concept per field, derivations, bridged concepts, missing reasons |
 | `audit.jsonl` | Exclusions, missing fields, derivations, flags, restatements and detected splits |
 | `run.json` | Status, failures and per-company coverage, concepts, switches and splits |
 
@@ -468,6 +468,16 @@ months, which once made every Q4 look like a new year and left its revenue under
   the 10-K year less the Q3 nine months. The audit records each derivation.
 - The subtraction is refused when only one total was revised from its first vintage, when
   the 10-K restated the prior year but the 10-Q did not, or when it gives negative revenue.
+- A Q4 revenue may subtract a nine-month total tagged under another total-revenue concept
+  (`Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax` or `…IncludingAssessedTax`)
+  when no same-concept total exists, but only with evidence, known by the 10-K, that the two
+  concepts are one measure that fiscal year. Either a filing reports both for one period of
+  the year within 0.5%, or the 10-K's prior fiscal year under one concept is within 0.5% of
+  its latest value under the other. A filing that reports both more than 0.5% apart for a
+  period of the year blocks the bridge. The audit flags `revenue_concept_bridged` with the
+  evidence, and `provenance.jsonl` names the subtracted concept under `bridged`. On the V0
+  universe this recovers Alphabet's 2020 and 2021 Q4 and Pfizer's 2022 Q4 at their 10-Ks;
+  Pfizer's 2020 Q4 stays missing, since the Upjohn spin-off recast its prior year.
 - If earlier standalone quarters do not add up to the subtracted total, the year had a
   restatement. The derivation stands, since the totals share the newer basis. It is flagged.
 - EPS and diluted shares are not additive. They are never derived. Since the SEC dropped

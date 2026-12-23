@@ -54,6 +54,12 @@ FIELDS: dict[str, Spec] = {
 SPLIT_FIELDS = ("eps", "diluted_shares")
 FORMS = ("10-K", "10-Q", "8-K")  # financial statements, amendments and recasts; not proxies
 YTD_TOLERANCE = (1e-3, 2e6)  # relative, absolute USD: quarters are rounded to millions
+BRIDGE_TOLERANCE = 0.005  # relative: two total-revenue concepts this close are one measure
+TOTAL_REVENUE = (
+    "Revenues",
+    "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "RevenueFromContractWithCustomerIncludingAssessedTax",
+)
 LISTED_TOLERANCE = timedelta(days=7)  # a listed ex-date this close to a share restatement agrees
 
 
@@ -81,6 +87,7 @@ class Provenance(Record):
     concepts: dict[str, str]
     derived: dict[str, list[str]]  # field -> [cumulative accession, subtracted accession]
     missing: dict[str, str]
+    bridged: dict[str, str] = {}  # field -> concept of the subtracted total, when it differs
 
 
 @dataclass(frozen=True)
@@ -136,6 +143,7 @@ class Obs:
     accn: str
     derived: tuple[str, str] | None = None
     note: str | None = None
+    bridged: str | None = None  # concept of the subtracted total, with the evidence
 
 
 @dataclass
@@ -605,6 +613,63 @@ class Builder:
                 reason = reason or found
         return reason
 
+    def agree(self, a: float, b: float) -> bool:
+        return abs(a - b) <= BRIDGE_TOLERANCE * max(abs(a), abs(b))
+
+    def equivalence(
+        self, name: str, concepts: tuple[str, str], year: Period, accn: str
+    ) -> str | None:
+        """Evidence, known by this filing, that two total-revenue concepts measure the same thing
+        for the fiscal year: a filing that reports both for one period of the year within 0.5%,
+        or the prior fiscal year reported under one concept here matching the other's latest
+        value. Any filing that reports both apart for a period of the year is counter-evidence.
+        """
+        first, end = year
+        limit = self.ix.order(accn)
+        both: list[tuple[Fact, Fact]] = []
+        for (n, c, s, e), rows in self.ix.by_key.items():
+            if (n, c) != (name, concepts[0]) or s < first or e > end:
+                continue
+            for f in rows:
+                other = self.ix.at(name, concepts[1], s, e, f.accn)
+                if other is not None and self.ix.order(f.accn) <= limit:
+                    both.append((f, other))
+        apart = [(a, b) for a, b in both if not self.agree(a.value, b.value)]
+        if apart:
+            return None
+        if both:
+            a, _ = both[0]
+            return f"{a.accn} reports both for {a.start}..{a.end}"
+        before = self.cal.year_start(first - DAY)
+        if before is None:
+            return None
+        for here, there in (concepts, concepts[::-1]):
+            mine = self.ix.at(name, here, before, first - DAY, accn)
+            theirs = self.ix.latest(name, there, before, first - DAY, accn)
+            if mine is not None and theirs is not None and self.agree(mine.value, theirs.value):
+                return (
+                    f"prior year {before}..{first - DAY} is {mine.value:g} under {here} here "
+                    f"and {theirs.value:g} under {there} in {theirs.accn}"
+                )
+        return None
+
+    def bridge(self, name: str, concept: str, total: Fact, start: date) -> tuple[Fact, str] | str:
+        """An earlier year-to-date total under another total-revenue concept, for a Q4 only,
+        when the two concepts are evidenced as one measure for this fiscal year."""
+        reason = f"no earlier year-to-date {concept} to subtract"
+        if name != "revenue" or concept not in TOTAL_REVENUE or total.days < 340:
+            return reason
+        for other in TOTAL_REVENUE:
+            prior = self.ix.latest(name, other, total.start, start - DAY, total.accn)
+            if other == concept or prior is None:
+                continue
+            year = (total.start, total.end)
+            evidence = self.equivalence(name, (concept, other), year, total.accn)
+            if evidence is not None:
+                return prior, evidence
+            reason += f"; {other} is not evidenced as the same measure this year"
+        return reason
+
     def derive(self, name: str, concept: str, period: Period, accn: str) -> Obs | str | None:
         """This filing's year-to-date total less the previous one, when both share a basis."""
         start, end = period
@@ -613,8 +678,13 @@ class Builder:
         if first is None or first == start or total is None:
             return None
         prior = self.ix.latest(name, concept, first, start - DAY, accn)
+        bridged = None
         if prior is None:
-            return f"no earlier year-to-date {concept} to subtract"
+            found = self.bridge(name, concept, total, start)
+            if isinstance(found, str):
+                return found
+            prior, evidence = found
+            bridged = f"{prior.concept}: {evidence}"
         if self.revised(total) != self.revised(prior):
             return (
                 f"{concept}: only one of {total.accn} and {prior.accn} revised its total, "
@@ -628,8 +698,8 @@ class Builder:
         value = total.value - prior.value
         if name == "revenue" and value < 0:
             return f"{concept}: derived revenue is negative ({value:g})"
-        note = self.ytd_note(name, concept, first, start, accn, prior.value)
-        return Obs(value, concept, accn, (total.accn, prior.accn), note)
+        note = self.ytd_note(name, prior.concept, first, start, accn, prior.value)
+        return Obs(value, concept, accn, (total.accn, prior.accn), note, bridged)
 
     def default_reason(self, name: str, quarter: int) -> str:
         if not FIELDS[name].additive and quarter == 4:
@@ -816,6 +886,9 @@ class Builder:
                     concepts={k: o.concept for k, o in v.values.items()},
                     derived={k: list(o.derived) for k, o in v.values.items() if o.derived},
                     missing=v.missing,
+                    bridged={
+                        k: o.bridged.split(":", 1)[0] for k, o in v.values.items() if o.bridged
+                    },
                 )
             )
             if original:
@@ -831,6 +904,8 @@ class Builder:
                         )
                     if o.note:
                         note("flag", o.note, k, v.accn)
+                    if o.bridged:
+                        note("flag", f"{k}_concept_bridged: subtracted {o.bridged}", k, v.accn)
                 if (
                     filing.fp in (f"Q{label[1]}", "FY" if label[1] == 4 else "")
                     and filing.fy != label[0]
