@@ -16,7 +16,7 @@ from qepred.estimates import (
     release,
     reports,
 )
-from qepred.secfacts import Period, periods
+from qepred.secfacts import Period, interim_quarter, periods
 from qepred.timing import ET, cutoff
 
 RETRIEVED = datetime(2026, 12, 20, 20, tzinfo=UTC)
@@ -100,6 +100,77 @@ def test_mis_tagged_10q_takes_its_quarter_from_year_to_date_length():
         (3, date(2022, 7, 2), 0.77),
         (4, date(2022, 10, 1), None),
     ]
+
+
+def facts_of(rows):
+    return {"facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": rows}}}}}
+
+
+def nvidia_like(q1_fy: int, q2_fy: int) -> list[dict]:
+    """Two fiscal years ending in late January; FY2021's Q1 and Q2 10-Q fy tags vary."""
+    return [
+        fact("2019-01-28", "2019-04-28", 0.6, "a1", 2020, "Q1", "10-Q", "2019-05-16"),
+        fact("2019-04-29", "2019-07-28", 0.9, "a2", 2020, "Q2", "10-Q", "2019-08-15"),
+        fact("2019-01-28", "2019-07-28", 1.5, "a2", 2020, "Q2", "10-Q", "2019-08-15"),
+        fact("2019-07-29", "2019-10-27", 1.45, "a3", 2020, "Q3", "10-Q", "2019-11-14"),
+        fact("2019-01-28", "2019-10-27", 2.95, "a3", 2020, "Q3", "10-Q", "2019-11-14"),
+        fact("2019-01-28", "2020-01-26", 4.52, "ak", 2020, "FY", "10-K", "2020-02-20"),
+        fact("2020-01-27", "2020-04-26", 1.47, "b1", q1_fy, "Q1", "10-Q", "2020-05-21"),
+        fact("2020-04-27", "2020-07-26", 0.99, "b2", q2_fy, "Q2", "10-Q", "2020-08-19"),
+        fact("2020-01-27", "2020-07-26", 2.47, "b2", q2_fy, "Q2", "10-Q", "2020-08-19"),
+        fact("2020-07-27", "2020-10-25", 2.12, "b3", 2021, "Q3", "10-Q", "2020-11-18"),
+        fact("2020-01-27", "2020-10-25", 4.59, "b3", 2021, "Q3", "10-Q", "2020-11-18"),
+        fact("2020-01-27", "2021-01-31", 6.9, "bk", 2021, "FY", "10-K", "2021-02-26"),
+    ]
+
+
+def labels(rows):
+    return [
+        (p.fiscal_year, p.fiscal_quarter, str(p.start), str(p.end)) for p in periods(facts_of(rows))
+    ]
+
+
+def test_mis_tagged_10q_fiscal_year_follows_the_years_majority():
+    # NVIDIA's FY2021 Q1 and Q2 10-Qs are tagged fy 2020, which collided with FY2020's quarters
+    # and dropped FY2021 Q1, Q2 and Q4. Years are numbered by start date instead.
+    expected = labels(nvidia_like(2021, 2021))
+    assert [(y, q) for y, q, _, _ in expected] == [(2020, n) for n in (1, 2, 3, 4)] + [
+        (2021, n) for n in (1, 2, 3, 4)
+    ]
+    assert labels(nvidia_like(2020, 2020)) == expected
+
+
+def test_mis_tagged_10q_quarter_and_10k_year_are_corrected():
+    # Honeywell: the 2021 Q3 10-Q is tagged Q2 (nine-month year to date) and the FY2021 10-K
+    # is tagged fy 2020. Before, Q3 collided with Q2 and the year's Q4 was never derived.
+    rows = [
+        fact("2020-01-01", "2020-03-31", 2.0, "a1", 2020, "Q1", "10-Q", "2020-04-24"),
+        fact("2020-04-01", "2020-06-30", 1.0, "a2", 2020, "Q2", "10-Q", "2020-07-24"),
+        fact("2020-01-01", "2020-06-30", 3.0, "a2", 2020, "Q2", "10-Q", "2020-07-24"),
+        fact("2020-07-01", "2020-09-30", 1.5, "a3", 2020, "Q3", "10-Q", "2020-10-23"),
+        fact("2020-01-01", "2020-09-30", 4.5, "a3", 2020, "Q3", "10-Q", "2020-10-23"),
+        fact("2020-01-01", "2020-12-31", 6.0, "ak", 2020, "FY", "10-K", "2021-02-12"),
+        fact("2021-01-01", "2021-03-31", 2.0, "b1", 2021, "Q1", "10-Q", "2021-04-23"),
+        fact("2021-04-01", "2021-06-30", 2.0, "b2", 2021, "Q2", "10-Q", "2021-07-23"),
+        fact("2021-01-01", "2021-06-30", 4.0, "b2", 2021, "Q2", "10-Q", "2021-07-23"),
+        fact("2021-07-01", "2021-09-30", 2.0, "b3", 2021, "Q2", "10-Q", "2021-10-22"),
+        fact("2021-01-01", "2021-09-30", 6.0, "b3", 2021, "Q2", "10-Q", "2021-10-22"),
+        fact("2021-01-01", "2021-12-31", 8.0, "bk", 2020, "FY", "10-K", "2022-02-11"),
+    ]
+    assert labels(rows)[-2:] == [
+        (2021, 3, "2021-07-01", "2021-09-30"),
+        (2021, 4, "2021-10-01", "2021-12-31"),
+    ]
+    assert len(labels(rows)) == 8
+
+
+def test_twelve_week_year_to_date_keeps_the_tagged_quarter():
+    # PepsiCo's Q2 year to date is 24 weeks: it implies Q2, so the tag stands.
+    assert interim_quarter({"fp": "Q2"}, 168) == 2
+    assert interim_quarter({"fp": "Q3"}, 252) == 3
+    assert interim_quarter({"fp": "Q2"}, 91) == 2  # no year-to-date fact: the tag stands
+    assert interim_quarter({"fp": "Q2"}, 273) == 3  # nine months contradict the tag
+    assert interim_quarter({"fp": "FY"}, 182) == 2
 
 
 def test_month_end_labels_map_to_fiscal_quarters():

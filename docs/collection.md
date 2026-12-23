@@ -447,7 +447,12 @@ filings count, with their amendments. Proxy pay-versus-performance tables are ex
 ### Periods and fiscal labels
 
 Quarter boundaries and labels follow `secfacts.periods`, so these records join to the Alpha
-Vantage output. The 10-Q that first reported a quarter supplies its fiscal year and quarter.
+Vantage output. The 10-Q that first reported a quarter supplies its dates and quarter number;
+a nine-month or six-month year to date overrides a contradicting `fp` tag (Honeywell's 2021 Q3
+10-Q says Q2). Fiscal years are numbered consecutively by their start dates, anchored where most
+`fy` tags agree, so a few mis-tagged filings (NVIDIA's FY2021 Q1 and Q2 10-Qs say 2020,
+Honeywell's FY2021 10-K says 2020) no longer drop quarters. This also relabels NVIDIA's and
+Walmart's quarters ending by January 2015, whose early filings tagged the year by its start.
 Q4 runs from the day after Q3 to the 10-K year end. A quarter that `secfacts.periods` lacks
 is labelled by the year-end rule and flagged: a fiscal year ending January to May belongs to
 the prior calendar year. On the pilot the rule and the filings agreed on all 459 quarters.
