@@ -7,15 +7,20 @@ import pytest
 
 from qepred.archive import Archive
 from qepred.baselines import (
+    SENTIMENT,
     beat_classifier,
+    decay_weights,
     firm_grid,
     fit_firm_bias,
     fit_linear,
     fit_preprocessor,
+    fit_sentiment,
     linear_report,
     mean_shift,
     median_shift,
     quantile_fit,
+    recency_sentiment,
+    sentiment_report,
 )
 from qepred.dataset import Design, Observation, build
 from qepred.encoding import Encoder
@@ -316,3 +321,85 @@ def test_linear_fits_only_training_rows(splits, holdout, name):
         first[t].predict(holdout)
         first[t].predict(perturb(holdout))
         assert pickle.dumps(first[t]) == before
+
+
+def test_recency_sentiment():
+    values = {
+        "early_article_count": 2,
+        "early_mean_sentiment": 0.5,
+        "middle_article_count": 0,
+        "middle_mean_sentiment": None,
+        "late_article_count": 1,
+        "late_mean_sentiment": -0.4,
+    }
+    assert recency_sentiment(values, {"early": 1, "middle": 1, "late": 1}) == pytest.approx(
+        (2 * 0.5 - 0.4) / 3
+    )
+    assert recency_sentiment(values, decay_weights(0.5)) == pytest.approx(
+        (0.25 * 2 * 0.5 - 0.4) / (0.25 * 2 + 1)
+    )
+    assert recency_sentiment(values, decay_weights(0.0)) == pytest.approx(-0.4)
+    assert recency_sentiment({**values, "late_article_count": 0}, decay_weights(0.0)) is None
+    no_early = {k: v for k, v in values.items() if not k.startswith("early")}
+    assert recency_sentiment(no_early, SENTIMENT["sentiment_no_early"][1]) == pytest.approx(-0.4)
+    with pytest.raises(ValueError, match="no mean sentiment"):
+        recency_sentiment({**values, "early_mean_sentiment": None}, decay_weights(1.0))
+
+
+@pytest.mark.parametrize("variant", list(SENTIMENT))
+def test_sentiment_forecasts_and_report(splits, variant):
+    train, valid = splits
+    config = configure()
+    for t, model in fit_sentiment(variant, train, valid, config).items():
+        assert model.subset == ("no_early" if variant == "sentiment_no_early" else "all")
+        tone = [recency_sentiment(r.news[model.subset].values, model.weights) for r in valid]
+        np.testing.assert_allclose(model.inputs(valid)[:, 1], tone)
+        if variant == "sentiment_decay":
+            assert [x["lambda"] for x in model.trials] == config.recency_lambdas
+            assert model.weights == decay_weights(model.decay)
+        else:
+            assert model.decay is None and len(model.trials) == 1
+        f = model.predict(valid)
+        check_forecast(f, len(valid))
+        copy = pickle.loads(pickle.dumps(model))
+        np.testing.assert_array_equal(copy.predict(valid).point, f.point)
+        report = sentiment_report(model, config)
+        assert set(report["coefficients"]["q50"]) <= {
+            "firm_mean_surprise_last_4q",
+            "recency_sentiment",
+        }
+        assert model.target == t
+
+
+@pytest.mark.parametrize("variant", list(SENTIMENT))
+def test_sentiment_uses_only_prior_history_and_news(splits, variant):
+    train, valid = splits
+    for model in fit_sentiment(variant, train, valid, configure()).values():
+        f, g = model.predict(valid), model.predict(scramble(valid))
+        for a, b in ((f.point, g.point), (f.low, g.low), (f.high, g.high)):
+            np.testing.assert_array_equal(a, b)
+        np.testing.assert_array_equal(f.probability, g.probability)
+
+
+@pytest.mark.parametrize("variant", list(SENTIMENT))
+def test_sentiment_fits_only_training_rows(splits, holdout, variant):
+    train, valid = splits
+    config = configure(recency_lambdas=[0.5])
+    first = fit_sentiment(variant, train, valid, config)
+    second = fit_sentiment(variant, train, perturb(valid), config)
+    for t in TARGETS:
+        a, b = first[t], second[t]
+        assert (a.weights, a.decay) == (b.weights, b.decay)
+        for field in ("medians", "lower", "upper", "mean", "scale"):
+            np.testing.assert_array_equal(
+                getattr(a.preprocessor, field), getattr(b.preprocessor, field)
+            )
+        for k in a.quantiles:
+            np.testing.assert_array_equal(a.quantiles[k].coef_, b.quantiles[k].coef_)
+            assert a.quantiles[k].intercept_ == b.quantiles[k].intercept_
+        np.testing.assert_array_equal(a.classifier.coef_, b.classifier.coef_)
+        np.testing.assert_array_equal(a.classifier.intercept_, b.classifier.intercept_)
+        before = pickle.dumps(a)
+        a.predict(holdout)
+        a.predict(perturb(holdout))
+        assert pickle.dumps(a) == before

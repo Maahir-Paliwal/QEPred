@@ -8,7 +8,7 @@ from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression, QuantileRegressor
 
 from .dataset import Design, Observation
-from .financials import TARGETS, Target
+from .financials import TARGETS, Features, Target
 from .matrix import DIMENSIONS, Array, Matrix, fit_pca, transform
 from .models import Calibration, Forecast, calibrate, outcomes
 
@@ -16,6 +16,14 @@ PROBABILITY_CLIP = 1e-3
 CONSTANT = 1e-9  # relative standard deviation below which a column counts as constant
 QUANTILES = {"q10": 0.1, "q50": 0.5, "q90": 0.9}
 LINEAR = ("fundamentals", "full", "market_control", "no_early")
+# Variant: (news subset, fixed window weights, or None to choose recency weights).
+SENTIMENT: dict[str, tuple[str, dict[str, float] | None]] = {
+    "sentiment_all": ("all", {"early": 1.0, "middle": 1.0, "late": 1.0}),
+    "sentiment_no_early": ("no_early", {"middle": 1.0, "late": 1.0}),
+    "sentiment_decay": ("all", None),
+}
+TONE_INPUTS = ["firm_mean_surprise_last_4q", "recency_sentiment"]
+TONE_GROUPS = ["surprises", "sentiment"]
 
 
 def mae(prediction: Array, y: Array) -> float:
@@ -448,4 +456,128 @@ def linear_report(model: LinearModel, config: Design) -> dict[str, object]:
         },
         group_abs_sums={k: group_sums(v, prep.groups) for k, v in values.items()},
         nonzero={k: int(np.count_nonzero(v)) for k, v in values.items()},
+    )
+
+
+def recency_sentiment(values: Features, weights: dict[str, float]) -> float | None:
+    """Count-weighted mean window sentiment. Empty or zero-weight windows drop out."""
+    numerator = denominator = 0.0
+    for window, weight in weights.items():
+        count = values[f"{window}_article_count"]
+        if not weight or not count:
+            continue
+        mean = values[f"{window}_mean_sentiment"]
+        if mean is None:
+            raise ValueError(f"{window} window has articles but no mean sentiment")
+        numerator += weight * count * mean
+        denominator += weight * count
+    return numerator / denominator if denominator else None
+
+
+def decay_weights(decay: float) -> dict[str, float]:
+    """Weights (λ², λ, 1): λ = 0 is late only, 1 is equal, above 1 favours early news."""
+    return {"early": decay**2, "middle": decay, "late": 1.0}
+
+
+def tone_inputs(
+    rows: list[Observation], target: Target, subset: str, weights: dict[str, float]
+) -> Array:
+    """Firm four-quarter mean surprise (previous on fallback) and recency sentiment."""
+    _, average, _ = firm_history(rows, target)
+    tone = [recency_sentiment(r.news[subset].values, weights) for r in rows]
+    return np.column_stack([average, [np.nan if v is None else v for v in tone]])
+
+
+@dataclass
+class SentimentModel:
+    variant: str
+    target: Target
+    subset: str
+    weights: dict[str, float]
+    decay: float | None
+    preprocessor: Preprocessor
+    quantiles: dict[str, QuantileRegressor]
+    classifier: LogisticRegression
+    calibration: Calibration
+    trials: list[dict[str, float]]
+
+    def inputs(self, rows: list[Observation]) -> Array:
+        return tone_inputs(rows, self.target, self.subset, self.weights)
+
+    def predict(self, rows: list[Observation]) -> Forecast:
+        z = self.preprocessor.apply(self.inputs(rows))
+        return linear_forecast(self.quantiles, self.classifier, self.calibration, z)
+
+    def unseen(self, rows: list[Observation]) -> int:
+        return self.preprocessor.unseen(self.inputs(rows))
+
+
+def tone_fit(
+    x: Array, y: Array
+) -> tuple[Preprocessor, dict[str, QuantileRegressor], LogisticRegression]:
+    """Three unpenalized parameters per quantile and a default logistic classifier."""
+    prep = fit_preprocessor(x, TONE_INPUTS, TONE_GROUPS)
+    z = prep.apply(x)
+    quantiles = {k: quantile_fit(z, y, q, 0.0) for k, q in QUANTILES.items()}
+    return prep, quantiles, LogisticRegression().fit(z, y > 0)
+
+
+def simplest_decay(loss: float, decay: float | None) -> tuple[float, float, float]:
+    """Ties go to equal weighting (λ = 1), the no-recency reference, then to smaller λ."""
+    return (loss, 0.0, 0.0) if decay is None else (loss, abs(decay - 1), decay)
+
+
+def fit_tone(
+    variant: str, target: Target, train: list[Observation], valid: list[Observation], config: Design
+) -> SentimentModel:
+    subset, fixed = SENTIMENT[variant]
+    y, check = outcomes(train, target), outcomes(valid, target)
+    if np.unique(y > 0).size < 2:
+        raise ValueError(f"{target} training needs both beat classes")
+    decays: list[float | None] = [None] if fixed else list(config.recency_lambdas)
+    trials: list[dict[str, float]] = []
+    best = None
+    for decay in decays:
+        weights = fixed if decay is None else decay_weights(decay)
+        assert weights is not None
+        prep, quantiles, classifier = tone_fit(tone_inputs(train, target, subset, weights), y)
+        z = prep.apply(tone_inputs(valid, target, subset, weights))
+        loss = mae(np.asarray(quantiles["q50"].predict(z), dtype=float), check)
+        trials.append({"validation_mae": loss} | ({} if decay is None else {"lambda": decay}))
+        if best is None or simplest_decay(loss, decay) < simplest_decay(best[0], best[1]):
+            best = (loss, decay, weights, prep, quantiles, classifier, z)
+    assert best is not None
+    _, decay, weights, prep, quantiles, classifier, z = best
+    calibration = calibrate(np.asarray(classifier.decision_function(z), dtype=float), check)
+    return SentimentModel(
+        variant, target, subset, weights, decay, prep, quantiles, classifier, calibration, trials
+    )
+
+
+def fit_sentiment(
+    variant: str, train: list[Observation], valid: list[Observation], config: Design
+) -> dict[Target, SentimentModel]:
+    return {t: fit_tone(variant, t, train, valid, config) for t in TARGETS}
+
+
+def sentiment_report(model: SentimentModel, config: Design) -> dict[str, object]:
+    """Selection details: weights, the λ profile, edges and standardized coefficients."""
+    prep = model.preprocessor
+    values = coefficients(model.quantiles, model.classifier)
+    return dict(
+        subset=model.subset,
+        weights=model.weights,
+        decay=model.decay,
+        grid_edge=None if model.decay is None else edge(model.decay, config.recency_lambdas),
+        calibration=model.calibration.method,
+        trials=model.trials,
+        inputs=prep.outputs,
+        indicators=[prep.names[j] for j in prep.indicators],
+        dropped=prep.dropped,
+        clip=dict(lower=prep.lower.tolist(), upper=prep.upper.tolist()),
+        medians=prep.medians.tolist(),
+        intercepts=intercepts(model.quantiles, model.classifier),
+        coefficients={
+            k: dict(zip(prep.outputs, v.tolist(), strict=True)) for k, v in values.items()
+        },
     )
