@@ -133,6 +133,13 @@ def stamp(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+def public_at(row: dict[str, Any]) -> datetime | None:
+    """When the provider's reported EPS was public: the release 8-K's acceptance, or its EDGAR
+    publication when it was filed the evening before a pre-market release."""
+    times = [t for t in (stamp(row["accepted"]), stamp(row["earnings_timestamp"])) if t]
+    return max(times, default=None)
+
+
 def release_problem(row: dict[str, Any], found: ReleaseTime | None) -> str | None:
     """Why a provider quarter cannot be an event, or None."""
     if row["agreement"] != "agree" or row["earnings_timestamp"] is None:
@@ -269,7 +276,7 @@ def financials(
             span = (date.fromisoformat(row["period_start"]), date.fromisoformat(row["period_end"]))
             eps[span] = (
                 row["reported_eps"],
-                stamp(row["accepted"]),
+                public_at(row),
                 datetime.fromisoformat(row["retrieved"]),
             )
     rows: dict[tuple[str, datetime], Financial] = {}

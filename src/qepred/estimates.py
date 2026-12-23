@@ -12,7 +12,7 @@ from typing import Any, Literal
 from .alphavantage import Response
 from .contracts import Basis, Consensus, Count, Record, Timestamp, quarter_length
 from .secfacts import Period
-from .timing import ET, calendar, session_close
+from .timing import ET, calendar, public, session_close
 
 SOURCE = "alphavantage"
 EPS_BASIS: Literal["adjusted"] = "adjusted"  # see docs/collection.md for the evidence
@@ -233,8 +233,16 @@ def release(report: Reported, accepted: list[datetime], buffer_minutes: int = 5)
         )
     local = filed.astimezone(ET)
     market = calendar()
+    released = filed
+    agreement: Literal["agree", "time_mismatch", "date_mismatch"]
     if timing == "BMO" and local.date() < day:
-        agreement: Literal["agree", "time_mismatch", "date_mismatch"] = "agree"  # evening before
+        # Filed the evening before (PepsiCo, ~18:00 ET). EDGAR publishes filings accepted after
+        # 17:30 at 06:00 on the next business day, so the release is public before that day's
+        # open. One accepted before 17:30 was public the day before the provider's date.
+        released = public(filed)
+        same_day = released.astimezone(ET).date() == day
+        on_time = same_day and released < market.session_open(str(day))
+        agreement = "agree" if on_time else "date_mismatch"
     elif local.date() != day:
         agreement = "date_mismatch"
     elif not market.is_session(str(day)):
@@ -249,11 +257,16 @@ def release(report: Reported, accepted: list[datetime], buffer_minutes: int = 5)
         assert timing is not None
         return Release(
             timing=timing,
-            earnings_timestamp=filed,
+            earnings_timestamp=released,
             accepted=filed,
             agreement=agreement,
             cutoff=prediction_cutoff(day, timing, buffer_minutes),
-            flags=[*flags, "timestamp_is_8k_acceptance"],
+            flags=[
+                *flags,
+                "timestamp_is_8k_acceptance"
+                if released == filed
+                else "timestamp_is_8k_publication",
+            ],
         )
     return Release(
         timing=None,

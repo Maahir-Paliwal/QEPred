@@ -1,14 +1,15 @@
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
 from qepred.alphavantage import Response
 from qepred.avcollect import normalize
 from qepred.collect import Issuer
-from qepred.contracts import Consensus
+from qepred.contracts import Consensus, Event
 from qepred.estimates import (
     Reported,
+    basis,
     estimates,
     period,
     prediction_cutoff,
@@ -16,6 +17,7 @@ from qepred.estimates import (
     reports,
 )
 from qepred.secfacts import Period, periods
+from qepred.timing import ET, cutoff
 
 RETRIEVED = datetime(2026, 12, 20, 20, tzinfo=UTC)
 
@@ -260,15 +262,62 @@ def test_unverified_and_preliminary_releases_are_flagged():
 
 def test_pre_market_release_filed_the_evening_before_agrees():
     # PepsiCo files at ~18:00 ET the evening before a pre-market release (EDT = UTC-4).
+    # EDGAR publishes it at 06:00 ET on the release day, which is the release time.
     evening = at("2025-05-19T22:01:00+00:00")
     bmo = release(rep("2025-05-20", "pre-market"), [evening])
-    assert (bmo.agreement, bmo.timing, bmo.earnings_timestamp) == ("agree", "BMO", evening)
+    published = at("2025-05-20T10:00:00+00:00")
+    assert (bmo.agreement, bmo.timing, bmo.earnings_timestamp) == ("agree", "BMO", published)
+    assert bmo.accepted == evening and "timestamp_is_8k_publication" in bmo.flags
     assert "earlier_item_202_filing" not in bmo.flags
     assert bmo.cutoff == at("2025-05-19T19:55:00+00:00") < evening
     before_close = release(rep("2025-05-20", "pre-market"), [at("2025-05-19T15:00:00+00:00")])
     assert before_close.agreement == "no_8k" and "earlier_item_202_filing" in before_close.flags
     amc = release(rep("2025-05-20", "post-market"), [evening])  # not an AMC release's filing
     assert amc.agreement == "no_8k" and "earlier_item_202_filing" in amc.flags
+
+
+def event_for(found, day: str) -> Event:
+    return Event(
+        company="cik-1",
+        source="test",
+        source_id="e",
+        effective_timestamp=found.earnings_timestamp,
+        retrieval_timestamp=found.earnings_timestamp,
+        fiscal_year=2025,
+        fiscal_quarter=1,
+        period_start=date(2025, 2, 1),
+        period_end=date(2025, 4, 30),
+        basis=basis(RETRIEVED),
+        eps=3.0,
+        revenue=1e9,
+        earnings_timestamp=found.earnings_timestamp,
+        schedule_known_at=datetime.combine(date.fromisoformat(day), time(), ET) - timedelta(days=7),
+        timing=found.timing,
+    )
+
+
+def test_evening_before_release_gives_the_pipeline_cutoff_before_the_filing():
+    # The archive event must pass timing.cutoff with the same cutoff, before the 8-K.
+    for evening, day in (
+        ("2025-05-19T22:01:00+00:00", "2025-05-20"),  # Monday evening, Tuesday release
+        ("2025-05-16T22:30:00+00:00", "2025-05-19"),  # Friday evening, Monday release
+    ):
+        found = release(rep(day, "pre-market"), [at(evening)])
+        assert found.agreement == "agree" and found.cutoff is not None
+        assert cutoff(event_for(found, day), 5) == found.cutoff < at(evening)
+
+
+def test_evening_filing_public_before_the_provider_date_conflicts():
+    # Accepted at 16:45 ET, after the close but before 17:30: public the evening before the
+    # provider's pre-market date, so the sources disagree and the cutoff moves a session earlier.
+    filed = at("2025-05-19T20:45:00+00:00")
+    found = release(rep("2025-05-20", "pre-market"), [filed])
+    assert (found.agreement, found.timing, found.earnings_timestamp) == (
+        "date_mismatch",
+        None,
+        None,
+    )
+    assert found.cutoff == at("2025-05-16T19:55:00+00:00") < filed
 
 
 def test_cutoff_respects_holidays_and_early_closes():

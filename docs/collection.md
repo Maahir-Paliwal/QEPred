@@ -154,9 +154,14 @@ average is not zero.
   [release dates](#release-dates) also use). For a BMO release the window opens at the
   previous session's close, because PepsiCo files its 8-K at about 18:00 the evening
   before. The BMO cutoff is that close less the buffer, so it stays before the filing.
-  When the filing is on the same day (or that evening, for BMO)
-  and on the stated side of the session, `earnings_timestamp` is its acceptance time
-  and the cutoff follows that category. When they disagree, `timing` and
+  When the filing is on the same day and on the stated side of the session,
+  `earnings_timestamp` is its acceptance time and the cutoff follows that category. A BMO
+  filing accepted after 17:30 the evening before is published by EDGAR at 06:00 ET on the
+  release day, so `earnings_timestamp` is that time (flagged
+  `timestamp_is_8k_publication`, with the acceptance kept in `accepted`); the assembler
+  also makes the provider EPS available from it. One accepted between the close and 17:30
+  was public the evening before the provider's date and counts as a `date_mismatch`.
+  When they disagree, `timing` and
   `earnings_timestamp` are null and the cutoff is the close before the earlier date,
   less the buffer. Without a filing the provider's category is used, or BMO if none
   is given, and the row is flagged `release_unverified`.

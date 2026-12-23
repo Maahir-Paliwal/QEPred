@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from qepred.archive import Archive
-from qepred.assemble import Inputs, assemble
+from qepred.assemble import Inputs, assemble, public_at
 from qepred.collect import ReleaseTime
 from qepred.contracts import Article, Price, Retrieval
 from qepred.estimates import basis, prediction_cutoff
@@ -256,3 +256,14 @@ def test_prices_keep_universe_and_benchmark(tmp_path, raw):
     assert sorted(company for company, _ in db.prices) == ["SPY", COMPANY]
     assert "alpaca" in db.info.providers and summary["prices"] == "supplied"
     assert [r["company"] for r in audit if r["table"] == "market_prices"] == ["cik-999"]
+
+
+def test_provider_eps_is_public_with_the_release_not_the_evening_filing():
+    evening, morning = "2025-05-19T22:01:00+00:00", "2025-05-20T10:00:00+00:00"
+    assert public_at(dict(accepted=evening, earnings_timestamp=morning)) == datetime.fromisoformat(
+        morning
+    )
+    assert public_at(dict(accepted=evening, earnings_timestamp=None)) == datetime.fromisoformat(
+        evening
+    )
+    assert public_at(dict(accepted=None, earnings_timestamp=None)) is None
