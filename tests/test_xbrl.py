@@ -6,6 +6,7 @@ from qepred.xbrl import (
     Builder,
     Calendar,
     Fact,
+    ListedSplit,
     Result,
     deduplicate,
     extract,
@@ -31,11 +32,12 @@ NOW = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 # accession: form, acceptance (UTC). 15:00 UTC is mid-session; 23:00 UTC is after 17:30 ET.
-def build(concepts, units=None, accepted=None, reference=None) -> Result:
+def build(concepts, units=None, accepted=None, reference=None, listed=(), coverage=None) -> Result:
     found, audit = extract("c", facts_json(concepts, units))
     found, conflicts = deduplicate("c", found)
     filings = index_filings(found, FILINGS if accepted is None else accepted)
-    result = Builder("c", 1, found, filings, reference).build(NOW, date(2014, 1, 1))
+    builder = Builder("c", 1, found, filings, reference, listed, coverage)
+    result = builder.build(NOW, date(2014, 1, 1))
     result.audit[:0] = audit + conflicts
     return result
 
@@ -137,6 +139,42 @@ def test_split_restates_per_share_values_in_a_new_basis():
     assert notes(result, "restated", Q1[1]) == ["split; changed: diluted_shares, eps"]
     # Q2 was never restated, so it keeps its as-filed basis. Consumers must align it.
     assert quarter(result.original, Q2[1]).basis.split_basis == "c:as-filed:x1"
+
+
+def test_listed_split_without_share_evidence_starts_an_epoch_at_the_next_filing():
+    concepts = base()
+    concepts["EarningsPerShareDiluted"].append(row(Q1, 0.25, "b1"))  # shares never restated
+    listed = [
+        ListedSplit(date(2018, 10, 1), 1.011),  # a spin-off adjustment, not a split
+        ListedSplit(date(2020, 3, 2), 4.0),  # after the 10-K k1, before the 10-Q b1
+    ]
+    assert build(concepts).splits == []
+    result = build(concepts, listed=listed, coverage=date(2017, 6, 1))
+    [split] = result.splits
+    assert (split.ratio, split.last_old, split.first_new, split.source) == (4, "k1", "b1", "listed")
+    original, restated = quarter(result.original, Q1[1]), quarter(result.restated, Q1[1])
+    assert (original.eps, original.basis.split_basis) == (1.0, "c:as-filed:x1")
+    assert (restated.eps, restated.basis.split_basis) == (0.25, "c:as-filed:x4")
+    assert notes(result, "restated", Q1[1]) == ["split; changed: eps; dropped: diluted_shares"]
+    assert quarter(result.original, Q2[1]).basis.split_basis == "c:as-filed:x1"
+    assert quarter(result.original, Q4[1]).basis.split_basis == "c:as-filed:x1"  # k1 is old
+    assert "1.011 on 2018-10-01 is not a split ratio" in result.listing[0]
+    assert "no share restatement shows it; new basis from b1" in result.listing[1]
+
+
+def test_listed_split_confirms_share_evidence_and_never_overrides_it():
+    concepts = base()
+    concepts["EarningsPerShareDiluted"].append(row(Q1, 0.25, "b1"))
+    concepts[SHARES].append(row(Q1, 40e6, "b1"))
+    agree = build(concepts, listed=[ListedSplit(date(2020, 3, 2), 4.0)])
+    assert [(s.ratio, s.source) for s in agree.splits] == [(4, "shares")]
+    assert "agrees with shares restated between q1 and b1" in agree.listing[0]
+    differ = build(concepts, listed=[ListedSplit(date(2020, 3, 2), 2.0)])
+    assert [(s.ratio, s.source) for s in differ.splits] == [(4, "shares")]
+    assert "disagrees with shares restated by 4" in differ.listing[0]
+    unlisted = build(concepts, coverage=date(2017, 6, 1))
+    assert unlisted.listing == ["shares restated by 4 between q1 and b1 but no split is listed"]
+    assert build(concepts, coverage=date(2021, 1, 1)).listing == []  # before the listing
 
 
 def test_old_basis_eps_is_not_carried_into_a_post_split_vintage():

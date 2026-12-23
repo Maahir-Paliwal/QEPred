@@ -409,7 +409,8 @@ This collector builds `quarterly_financials` records from SEC company facts. No 
 key is needed. It requests two JSON files per issuer, one second apart, from data.sec.gov.
 
 ```sh
-uv run --locked python -m qepred.sec_financials issuers.json data/raw/sec_financials
+uv run --locked python -m qepred.sec_financials issuers.json data/raw/sec_financials \
+  --prices data/raw/prices
 ```
 
 The issuer list uses the same fields as the consensus collector. Responses are cached in
@@ -494,6 +495,21 @@ The first filing on the new basis starts a new epoch.
 `split_basis` is `<company>:as-filed:x<factor>`, the shares per share of the company's
 earliest XBRL filings, for example `cik-320193:as-filed:x28` after Apple's 2014 and 2020
 splits. EPS or shares from an older epoch are never carried into a newer vintage.
+
+Share restatements stay the primary evidence. Alphabet tags diluted shares for only 8 of
+its quarters, so its 2022 20-for-1 split leaves no restatement. With `--prices` pointing at
+a price run, splits that Alpaca lists back up the detection. A listed split agrees with a
+detected one of the same ratio when its ex-date falls between the last old-basis and first
+new-basis filings, give or take 7 days. A listed split that no restatement shows starts its
+epoch at the first filing accepted on or after the ex-date, since statements issued after a
+split present per-share amounts on the new basis; that filing already knew of the split.
+A listed split that disagrees with a detected one is noted and the detected one is used.
+Listed adjustments that are not split ratios (Honeywell's 2018 spin-offs, 1.011 and 1.032)
+are ignored. Detected splits after the listing starts with no listed split are noted. The
+notes are in `audit.jsonl` (kind `split`) and in `run.json` under `listed_splits`; each
+split there has a `source`, `shares` or `listed`. On the V0 universe, every listed split
+from 2017 matched a detected one with the same ratio, and its first filing on or after the
+ex-date was the detected epoch's first filing, except Alphabet's, which is listed only.
 
 Records with different `split_basis` values are not comparable. The pipeline rejects a
 basis mismatch. To align them, a consumer must convert EPS and shares by the ratios in

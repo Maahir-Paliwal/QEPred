@@ -2,8 +2,9 @@ import json
 from datetime import UTC, date, datetime
 
 from qepred.collect import Issuer
-from qepred.sec_financials import gather
+from qepred.sec_financials import gather, listing
 from qepred.wayback import Client
+from qepred.xbrl import ListedSplit
 from tests.fixtures.companyfacts import FILINGS, Q4, base, facts_json, quarter
 
 
@@ -29,3 +30,12 @@ def test_gather_joins_acceptance_times_from_submissions(tmp_path):
     assert q4.source_id == "CIK0000000001:2019-10-01:2019-12-31"
     # secfacts.periods supplied every 2019 quarter, so none fell back to the year-end rule.
     assert not [a for a in result.audit if a.kind == "flag" and a.fiscal_year == 2019]
+
+
+def test_listing_reads_price_run_splits(tmp_path):
+    split = {"ticker": "T", "ex_date": "2022-07-18", "ratio": 20.0, "source": "both"}
+    run = {"start": "2017-06-01", "tickers": {"T": {"splits": [split]}, "U": {"splits": []}}}
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    by_ticker, coverage = listing(tmp_path)
+    assert by_ticker == {"T": [ListedSplit(date(2022, 7, 18), 20.0)], "U": []}
+    assert coverage == date(2017, 6, 1)

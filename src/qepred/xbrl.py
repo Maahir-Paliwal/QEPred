@@ -54,6 +54,7 @@ FIELDS: dict[str, Spec] = {
 SPLIT_FIELDS = ("eps", "diluted_shares")
 FORMS = ("10-K", "10-Q", "8-K")  # financial statements, amendments and recasts; not proxies
 YTD_TOLERANCE = (1e-3, 2e6)  # relative, absolute USD: quarters are rounded to millions
+LISTED_TOLERANCE = timedelta(days=7)  # a listed ex-date this close to a share restatement agrees
 
 
 class Audit(Record):
@@ -116,7 +117,16 @@ class Split:
     ratio: float  # new shares per old share
     last_old: str
     first_new: str
-    evidence: int
+    evidence: int  # periods whose share counts were restated; 0 for a listed split
+    source: Literal["shares", "listed"] = "shares"
+
+
+@dataclass(frozen=True)
+class ListedSplit:
+    """A split listed by the price provider: the first session its shares traded split."""
+
+    ex_date: date
+    ratio: float  # new shares per old share
 
 
 @dataclass(frozen=True)
@@ -143,6 +153,7 @@ class Result:
     provenance: list[Provenance] = field(default_factory=list)
     audit: list[Audit] = field(default_factory=list)
     splits: list[Split] = field(default_factory=list)
+    listing: list[str] = field(default_factory=list)  # listed splits checked against shares
 
 
 def extract(company: str, data: dict[str, Any]) -> tuple[list[Fact], list[Audit]]:
@@ -351,6 +362,70 @@ def detect_splits(ix: Index) -> tuple[list[Split], list[str]]:
     return splits, anomalies
 
 
+def listed_splits(
+    ix: Index, detected: list[Split], listed: Iterable[ListedSplit], coverage: date | None
+) -> tuple[list[Split], list[str]]:
+    """Add the listed splits that no share-count restatement shows. Detected splits stay primary.
+
+    A listed split agrees with a detected one of the same ratio when the ex-date falls between
+    its last old-basis and first new-basis filings (give or take LISTED_TOLERANCE). An unmatched
+    listed split starts its epoch at the first filing accepted on or after the ex-date: statements
+    issued after a split present per-share amounts on the new basis. That filing already knew
+    of the split, so the epoch uses nothing later than the filing it labels.
+
+    Returns the splits in epoch order and notes on every agreement, addition and disagreement.
+    Detected splits from before `coverage`, the start of the listing, are not checked.
+    """
+    by_time = sorted(ix.filings, key=ix.order)
+    splits, notes = list(detected), []
+    matched: set[Split] = set()
+    for s in sorted(listed, key=lambda s: s.ex_date):
+        k = ratio(s.ratio)
+        if k is None:
+            notes.append(f"listed adjustment {s.ratio:g} on {s.ex_date} is not a split ratio")
+            continue
+        opens = datetime.combine(s.ex_date, time(), ET)
+        bracket = [
+            d
+            for d in detected
+            if ix.filings[d.last_old].accepted - LISTED_TOLERANCE
+            < opens
+            <= ix.filings[d.first_new].accepted + LISTED_TOLERANCE
+        ]
+        same = [d for d in bracket if abs(d.ratio - k) < 1e-9]
+        if same:
+            matched.add(same[0])
+            notes.append(
+                f"listed split {k:g} on {s.ex_date} agrees with shares restated between "
+                f"{same[0].last_old} and {same[0].first_new}"
+            )
+            continue
+        if bracket:
+            notes.append(
+                f"listed split {k:g} on {s.ex_date} disagrees with shares restated by "
+                f"{bracket[0].ratio:g} between {bracket[0].last_old} and {bracket[0].first_new}; "
+                "the share restatement is used"
+            )
+            continue
+        old = [a for a in by_time if ix.filings[a].accepted < opens]
+        new = [a for a in by_time if ix.filings[a].accepted >= opens]
+        if not old or not new:
+            notes.append(f"listed split {k:g} on {s.ex_date} is outside the filings; no epoch")
+            continue
+        splits.append(Split(k, old[-1], new[0], 0, "listed"))
+        notes.append(
+            f"listed split {k:g} on {s.ex_date}: no share restatement shows it; "
+            f"new basis from {new[0]}, the first filing on or after the ex-date"
+        )
+    for d in detected:
+        if d not in matched and coverage and ix.filings[d.first_new].accepted.date() >= coverage:
+            notes.append(
+                f"shares restated by {d.ratio:g} between {d.last_old} and {d.first_new} "
+                "but no split is listed"
+            )
+    return sorted(splits, key=lambda s: ix.order(s.first_new)), notes
+
+
 def epoch(ix: Index, splits: list[Split], accn: str) -> int:
     return sum(ix.order(s.first_new) <= ix.order(accn) for s in splits)
 
@@ -453,11 +528,15 @@ class Builder:
         facts: list[Fact],
         filings: dict[str, Filing],
         reference: dict[Period, tuple[int, int]] | None = None,
+        listed: Iterable[ListedSplit] = (),
+        coverage: date | None = None,
     ):
+        """`listed` splits from the price provider, whose listing starts at `coverage`."""
         self.company, self.cik = company, cik
         self.ix = Index(facts, filings)
         self.cal = Calendar.of(facts)
-        self.splits, self.anomalies = detect_splits(self.ix)
+        detected, self.anomalies = detect_splits(self.ix)
+        self.splits, self.listing = listed_splits(self.ix, detected, listed, coverage)
         self.periods, self.audit = quarters(self.ix, self.cal, company, reference or {})
 
     def close(self, a: float, b: float) -> bool:
@@ -663,10 +742,12 @@ class Builder:
         return f"{kind}; {'; '.join(parts)}"
 
     def build(self, retrieved: datetime, since: date) -> Result:
-        result = Result(audit=list(self.audit), splits=self.splits)
+        result = Result(audit=list(self.audit), splits=self.splits, listing=self.listing)
         for note in self.anomalies:
             result.audit.append(Audit(company=self.company, kind="split", reason=note))
         for s in self.splits:
+            if s.source == "listed":
+                continue  # described by its listing note
             result.audit.append(
                 Audit(
                     company=self.company,
@@ -676,6 +757,8 @@ class Builder:
                     accession=s.first_new,
                 )
             )
+        for note in self.listing:
+            result.audit.append(Audit(company=self.company, kind="split", reason=note))
         for period, label in sorted(self.periods.items()):
             if period[1] < since:
                 continue
