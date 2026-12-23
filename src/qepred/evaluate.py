@@ -216,6 +216,12 @@ COMPARISONS = (
     ("linear_full", "full"),
     ("firm_bias", "sentiment_all"),
     ("sentiment_all", "full"),
+    # Analogue (nearest-neighbour) forecasts, docs/news/news-analogues.md.
+    ("firm_bias", "analog_news"),
+    ("median_shift", "analog_news"),
+    ("analog_fundamentals", "analog_news"),
+    ("analog_no_early", "analog_news"),
+    ("analog_news", "full"),
 )
 # Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
 PROBABILISTIC = (
@@ -224,6 +230,8 @@ PROBABILISTIC = (
     ("linear_no_early", "linear_full"),
     ("sentiment_no_early", "sentiment_all"),
     ("median_shift", "firm_bias"),
+    ("firm_bias", "analog_news"),
+    ("median_shift", "analog_news"),
 )
 
 

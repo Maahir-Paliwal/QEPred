@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
+from .analogues import fit_analogues
 from .archive import Archive
 from .artifacts import lines, manifest, predictions, save_cohort, save_features, write
 from .baselines import Reference, describe, fit_baselines, imputations
@@ -43,6 +44,8 @@ def freeze(
     reference = {t: baseline(outcomes(train, t)) for t in TARGETS}
     models = {name: fit(name, train, valid, config) for name in MODELS}
     baselines = fit_baselines(train, valid, config)
+    for name, pair in fit_analogues(train, valid, config, baselines["firm_bias"]).items():
+        baselines[name] = {**pair}
     vols = [v for r in train if (v := volatility(r)) is not None]
     fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:

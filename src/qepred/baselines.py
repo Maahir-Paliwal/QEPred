@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from sklearn.decomposition import PCA
@@ -12,6 +13,9 @@ from .dataset import Design, Observation
 from .financials import TARGETS, Features, Target
 from .matrix import DIMENSIONS, Array, Matrix, fit_pca, transform
 from .models import Calibration, Forecast, calibrate, outcomes
+
+if TYPE_CHECKING:
+    from .analogues import Analogue
 
 PROBABILITY_CLIP = 1e-3
 CONSTANT = 1e-9  # relative standard deviation below which a column counts as constant
@@ -642,7 +646,7 @@ def sentiment_report(model: SentimentModel, config: Design) -> dict[str, object]
     )
 
 
-type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel
+type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel | Analogue
 
 
 def fit_baselines(
@@ -693,7 +697,9 @@ def describe(model: Reference, config: Design) -> dict[str, object]:
         return {"kind": "firm_bias", **firm_report(model, config)}
     if isinstance(model, LinearModel):
         return {"kind": "linear", **linear_report(model, config)}
-    return {"kind": "sentiment", **sentiment_report(model, config)}
+    if isinstance(model, SentimentModel):
+        return {"kind": "sentiment", **sentiment_report(model, config)}
+    return model.describe(config)
 
 
 def imputations(
