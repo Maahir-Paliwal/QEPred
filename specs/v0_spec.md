@@ -224,14 +224,14 @@ Quantiles alone do not directly yield smooth, exact beat probabilities. Train se
 
 ### Reference baselines
 
-To show whether a model's gains exceed simple corrections and whether conclusions depend on the learner, also fit these baselines on the same cohort, splits and point-in-time features. They add no data. Every learned quantity is fitted on training data. Hyperparameters are chosen on validation by point-forecast MAE from grids fixed in the design file. Learned classifiers are calibrated on validation as in this section; naive probabilities use training data only.
+To show whether a model's gains exceed simple corrections and whether conclusions depend on the learner, also fit these baselines on the same cohort, splits and point-in-time features. They add no data. Every learned quantity is fitted on training data. Hyperparameters are chosen on validation by point-forecast MAE from grids fixed in the design file; the linear beat classifiers' penalty is chosen on validation by calibrated log loss. Learned classifiers are calibrated on validation as in this section; naive probabilities use training data only.
 
 | Model | Definition |
 |---|---|
 | Median shift | Consensus plus the training-median surprise; training quantiles and beat rate. |
 | Mean shift | As the median shift, with the training-mean surprise as the point forecast. A diagnostic only, never a primary comparison: MAE is consistent for the median, and a few extreme events drive the mean. |
 | Firm bias | Training median plus a shrunk, recency-weighted average of the firm's previous and last-four-quarter surprises; training residual quantiles; beta-binomial firm beat rate. |
-| Linear | For the Model 1, Model 3, market-control and no-early-news feature sets: L1-penalized linear quantile regression for \(Q_{0.10},Q_{0.50},Q_{0.90}\) and an L1 logistic beat classifier, with the same training-fitted PCA. Missing inputs are imputed with training medians plus missingness indicators inside the model; stored features stay missing. |
+| Linear | For the Model 1, Model 3, market-control and no-early-news feature sets: L1-penalized linear quantile regression for \(Q_{0.10},Q_{0.50},Q_{0.90}\) and an L1 logistic beat classifier with its own penalty grid, with the same training-fitted PCA. Missing inputs are imputed with training medians plus missingness indicators inside the model; stored features stay missing. |
 | Sentiment | Linear quantile and logistic regressions on firm surprise history and a count-weighted mean article sentiment over all windows, over the reclustered middle and late windows, or with recency weights chosen on validation. |
 
 Compare Model 3 against the median shift, compare linear full against linear fundamentals and linear no-early-news, and compare the all-window sentiment model against its no-early variant, using the paired clustered comparisons in §12. Baselines are frozen with the other models before any holdout evaluation.

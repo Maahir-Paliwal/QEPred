@@ -17,6 +17,9 @@ the [§11](#11-open-questions-for-the-project-manager) questions are binding:
 5. **EPS scale** unchanged; **seasonal random walk** left out.
 6. **Spec.** §10, edited to this subset, is in the [specification](../specs/v0_spec.md)
    §9 and §12.
+7. **Review round 2.** The linear beat classifiers get their own penalty grid, chosen
+   by calibrated validation log loss (§6.4), because reusing the quantile α left them
+   with no slopes.
 
 ## 1. Why add baselines
 
@@ -334,13 +337,26 @@ No change. Already in `models.baseline` and `runner.evaluate`.
   q50 fit. Fit q10 and q90 at the chosen \((d,\alpha)\), as XGBoost reuses depth. Near
   the top of the grid all slopes are zero and q50 becomes the training median, so O1
   nests N2. Record the number of nonzero coefficients in each trial.
-- **Beat classifier.** Use `LogisticRegression(l1_ratio=1.0, alpha=α·n_train,
-  max_iter=10_000)` on the same \(\tilde x\) and the chosen α. Because scikit-learn
-  1.10 divides the penalty by \(n\), `alpha=α·n` gives the same per-observation
-  objective, mean log loss \(+\,\alpha\lVert w\rVert_1\), as the quantile fits. That
-  mirrors XGBoost reusing depth, with no extra search. Calibrate
-  `decision_function` margins with `models.calibrate` on validation. Leave the solver
-  on `"auto"` and do not use deprecated `C` or `liblinear`.
+- **Beat classifier (revised in review round 2).** Use
+  `LogisticRegression(l1_ratio=1.0, alpha=β·n_train, solver="saga", tol=1e-6,
+  max_iter=100_000, random_state=seed)` on the same \(\tilde x\) at the chosen
+  \(d\). Because scikit-learn 1.10 divides the penalty by \(n\), `alpha=β·n` gives
+  the per-observation objective mean log loss \(+\,\beta\lVert w\rVert_1\).
+  The classifier has its own grid, \(\beta\in\{0.0003,0.001,0.003,0.01,0.03\}\)
+  (`beat_alphas`), chosen per model and target by validation log loss of the
+  Platt-calibrated probability, with ties going to the larger β. That is the same
+  validation data XGBoost already uses for calibration. Record the nonzero
+  coefficients and SAGA iterations of every candidate. Do not widen the grid if every
+  candidate has zero slopes; report it.
+  - *Why not reuse the quantile α, as first proposed.* The logistic loss gradient is
+    small next to α ≥ 0.003 per observation. On the 2024 validation run, the selected
+    α = 0.1 zeroed every logistic slope, leaving a constant classifier.
+  - *Why SAGA.* The default Newton coordinate-descent solvers gave last-digit
+    differences between identical fits on the development machine. Seeded SAGA is
+    sequential and gave identical results. At tol 1e-6 it matches the Newton optimum
+    to about six digits on the fixture. With all slopes zero, SAGA stops after one
+    epoch with an unconverged intercept; the margin is then constant, so the
+    calibrated probability is unaffected.
 - **Why L1 quantile regression rather than OLS, ridge or elastic net.** It produces
   q10/q50/q90 directly and is consistent with MAE and pinball. It is robust to the
   heavy-tailed EPS target. L1 handles up to 257 inputs at n = 403 and can shrink to the

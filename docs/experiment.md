@@ -71,7 +71,8 @@ Optional settings and implementation choices follow.
 | `shrinkage` | [0, 0.25, 0.5, 0.75, 1] | `firm_bias` shrinkage κ toward the training median. |
 | `persistence_weights` | [0, 0.5, 1] | `firm_bias` weight w on the previous surprise against the four-quarter mean. |
 | `beat_strengths` | [0.5, 1, 2, 4, 8, 16, 64] | `firm_bias` beta-binomial strength μ, chosen by training log loss. |
-| `alphas` | [0.003, 0.01, 0.03, 0.1, 0.3] | L1 penalty for the `linear_*` quantile and beat models. |
+| `alphas` | [0.003, 0.01, 0.03, 0.1, 0.3] | L1 penalty for the `linear_*` quantile models. |
+| `beat_alphas` | [0.0003, 0.001, 0.003, 0.01, 0.03] | Per-observation L1 penalty for the `linear_*` beat classifiers. |
 | `recency_lambdas` | [0, 0.5, 1, 2] | `sentiment_decay` window weights (λ², λ, 1) for early, middle and late. |
 
 Baseline grids must be strictly increasing. Fix them before any run and never widen
@@ -157,9 +158,12 @@ point-in-time fields and fit every learned quantity on training rows.
   distinct training missingness pattern), impute training medians, clip to training 1st
   and 99th percentiles, standardize and drop constant columns. Stored features stay
   missing. Values missing only outside training are imputed without an indicator and
-  counted in `baseline_imputation.json`. The q50 grid is the PCA size by α; q10, q90 and
-  the beat classifier reuse the chosen setting. The classifier's `alpha` is α times the
-  training count, so both objectives carry the same per-observation L1 penalty.
+  counted in `baseline_imputation.json`. The q50 grid is the PCA size by α; q10 and q90
+  reuse the chosen setting. The L1 logistic beat classifier, at the chosen PCA size,
+  has its own per-observation penalty grid `beat_alphas` (sklearn `alpha` is that times
+  the training count). It is chosen by validation log loss after Platt scaling, the
+  validation use XGBoost calibration already makes, with ties going to the larger
+  penalty. It uses seeded SAGA for bit-reproducible fits.
 - `sentiment_*` models clip and standardize the two inputs on training rows and fit
   unpenalized quantile regressions and a default logistic classifier.
 - Selection uses validation MAE of the point forecast. Ties go to the simpler candidate:

@@ -213,7 +213,7 @@ def refit_linear(model, train):
     fits = {
         k: quantile_fit(z, y, q, model.alpha) for k, q in (("q10", 0.1), ("q50", 0.5), ("q90", 0.9))
     }
-    return pca, prep, fits, beat_classifier(z, y, model.alpha)
+    return pca, prep, fits, beat_classifier(z, y, model.beat_alpha, config.seed)
 
 
 def assert_same_linear(model, pca, prep, fits, classifier):
@@ -260,17 +260,18 @@ def test_linear_forecasts_grid_and_report(splits, name):
 
 def test_linear_large_penalty_is_constant(splits):
     train, valid = splits
-    for t, model in fit_linear("fundamentals", train, valid, configure(alphas=[1e6])).items():
+    for t, model in fit_linear(
+        "fundamentals", train, valid, configure(alphas=[1e6], beat_alphas=[1e6])
+    ).items():
         y = outcomes(train, t)
-        z = model.preprocessor.apply(model.inputs(train))
         for k, q in (("q10", 0.1), ("q50", 0.5), ("q90", 0.9)):
             assert not np.any(model.quantiles[k].coef_)
             # The unpenalized intercept is a training q-quantile (any minimizer of pinball).
             c = model.quantiles[k].intercept_
             assert np.mean(y < c) <= q + 1e-9 and np.mean(y <= c) >= q - 1e-9
         assert not np.any(model.classifier.coef_)
-        p = model.classifier.predict_proba(z)[:, 1]
-        np.testing.assert_allclose(p, np.mean(y > 0), atol=1e-4)  # solver tolerance
+        f = model.predict(train)
+        assert np.ptp(f.probability) == 0  # constant margin, calibrated to one value
 
 
 def test_preprocessor_is_training_only_and_keeps_missing(splits):
@@ -303,7 +304,7 @@ def test_preprocessor_is_training_only_and_keeps_missing(splits):
 @pytest.mark.parametrize("name", ["fundamentals", "full", "market_control", "no_early"])
 def test_linear_fits_only_training_rows(splits, holdout, name):
     train, valid = splits
-    config = configure(alphas=[0.01])
+    config = configure(alphas=[0.01], beat_alphas=[0.001])
     first = fit_linear(name, train, valid, config)
     second = fit_linear(name, train, perturb(valid), config)
     for t in TARGETS:
@@ -403,3 +404,22 @@ def test_sentiment_fits_only_training_rows(splits, holdout, variant):
         a.predict(holdout)
         a.predict(perturb(holdout))
         assert pickle.dumps(a) == before
+
+
+def test_beat_penalty_is_selected_independently(splits):
+    train, valid = splits
+    grid = [0.0003, 0.001, 0.003, 0.01, 0.03]
+    small = fit_linear("fundamentals", train, valid, configure(alphas=[0.003], beat_alphas=grid))
+    large = fit_linear("fundamentals", train, valid, configure(alphas=[1e6], beat_alphas=grid))
+    for t in TARGETS:
+        a, b = small[t], large[t]
+        assert (a.alpha, b.alpha) == (0.003, 1e6)
+        assert a.beat_alpha == b.beat_alpha and a.beat_alpha in grid
+        assert a.classifier.alpha == pytest.approx(a.beat_alpha * len(train))
+        np.testing.assert_array_equal(a.classifier.coef_, b.classifier.coef_)
+        assert [x["beat_alpha"] for x in a.beat_trials] == grid
+        assert all(x["nonzero"] == int(x["nonzero"]) >= 0 for x in a.beat_trials)
+        best = min(a.beat_trials, key=lambda x: (x["validation_log_loss"], -x["beat_alpha"]))
+        assert best["beat_alpha"] == a.beat_alpha
+        report = linear_report(a, configure(beat_alphas=grid))
+        assert report["beat_alpha"] == a.beat_alpha and report["beat_trials"] == a.beat_trials

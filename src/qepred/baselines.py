@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression, QuantileRegressor
+from sklearn.metrics import log_loss
 
 from .dataset import Design, Observation
 from .financials import TARGETS, Features, Target
@@ -14,6 +15,7 @@ from .models import Calibration, Forecast, calibrate, outcomes
 
 PROBABILITY_CLIP = 1e-3
 CONSTANT = 1e-9  # relative standard deviation below which a column counts as constant
+BEAT_TOLERANCE, BEAT_ITERATIONS = 1e-6, 100_000
 QUANTILES = {"q10": 0.1, "q50": 0.5, "q90": 0.9}
 LINEAR = ("fundamentals", "full", "market_control", "no_early")
 # Variant: (news subset, fixed window weights, or None to choose recency weights).
@@ -322,9 +324,11 @@ class LinearModel:
     groups: list[str]
     preprocessor: Preprocessor
     quantiles: dict[str, QuantileRegressor]
+    beat_alpha: float
     classifier: LogisticRegression
     calibration: Calibration
     trials: list[dict[str, float]]
+    beat_trials: list[dict[str, float]]
 
     def inputs(self, rows: list[Observation]) -> Array:
         design = transform(rows, self.name, self.pca).select(self.dimension)
@@ -343,9 +347,57 @@ class LinearModel:
         return self.preprocessor.unseen(self.inputs(rows))
 
 
-def beat_classifier(z: Array, y: Array, alpha: float) -> LogisticRegression:
-    """L1 logistic regression; scikit-learn divides the penalty by n, so scale it back."""
-    return LogisticRegression(l1_ratio=1.0, alpha=alpha * len(y), max_iter=10_000).fit(z, y > 0)
+def beat_classifier(z: Array, y: Array, alpha: float, seed: int) -> LogisticRegression:
+    """L1 logistic regression; scikit-learn divides the penalty by n, so scale it back.
+
+    SAGA is sequential and seeded. The default Newton coordinate-descent solvers gave
+    last-digit differences between identical fits on this machine. A tolerance of 1e-6
+    matches their optimum to about six digits on the fixture. When every slope is zero
+    SAGA stops after one epoch with an unconverged intercept, but the margin is then
+    constant, so the calibrated probability is unaffected.
+    """
+    return LogisticRegression(
+        l1_ratio=1.0,
+        alpha=alpha * len(y),
+        solver="saga",
+        tol=BEAT_TOLERANCE,
+        max_iter=BEAT_ITERATIONS,
+        random_state=seed,
+    ).fit(z, y > 0)
+
+
+def select_beat(
+    z: Array, y: Array, check: Array, valid: Array, grid: list[float], seed: int
+) -> tuple[float, LogisticRegression, Calibration, list[dict[str, float]]]:
+    """Choose the classifier's own L1 penalty by validation log loss after Platt scaling.
+
+    Validation already calibrates every classifier, so this is the same use of it.
+    """
+    trials: list[dict[str, float]] = []
+    best = None
+    for alpha in grid:
+        classifier = beat_classifier(z, y, alpha, seed)
+        margins = np.asarray(classifier.decision_function(check), dtype=float)
+        calibration = calibrate(margins, valid)
+        p = calibration.apply(margins)
+        loss = float(log_loss(valid > 0, p, labels=[0, 1]))
+        nonzero = int(np.count_nonzero(classifier.coef_))
+        trials.append(
+            {
+                "beat_alpha": alpha,
+                "validation_log_loss": loss,
+                "nonzero": nonzero,
+                "iterations": int(classifier.n_iter_[0]),
+                "converged": int(classifier.n_iter_[0]) < BEAT_ITERATIONS,
+            }
+        )
+        # Ties go to the larger penalty.
+        if best is None or (loss, -alpha) < (best[0], -best[1]):
+            best = (loss, alpha, classifier, calibration)
+    if best is None:
+        raise ValueError("empty beat_alphas grid")
+    _, alpha, classifier, calibration = best
+    return alpha, classifier, calibration, trials
 
 
 def select_linear(
@@ -386,8 +438,9 @@ def select_linear(
         "q50": median,
         "q90": quantile_fit(z, y, 0.9, alpha),
     }
-    classifier = beat_classifier(z, y, alpha)
-    calibration = calibrate(np.asarray(classifier.decision_function(check), dtype=float), valid)
+    beat_alpha, classifier, calibration, beat_trials = select_beat(
+        z, y, check, valid, config.beat_alphas, config.seed
+    )
     return LinearModel(
         name,
         target,
@@ -398,9 +451,11 @@ def select_linear(
         values.groups,
         prep,
         quantiles,
+        beat_alpha,
         classifier,
         calibration,
         trials,
+        beat_trials,
     )
 
 
@@ -441,11 +496,15 @@ def linear_report(model: LinearModel, config: Design) -> dict[str, object]:
         feature_set=model.name,
         dimension=model.dimension,
         alpha=model.alpha,
+        beat_alpha=model.beat_alpha,
         grid_edge=dict(
-            alpha=edge(model.alpha, config.alphas), dimension=edge(model.dimension, dimensions)
+            alpha=edge(model.alpha, config.alphas),
+            dimension=edge(model.dimension, dimensions),
+            beat_alpha=edge(model.beat_alpha, config.beat_alphas),
         ),
         calibration=model.calibration.method,
         trials=model.trials,
+        beat_trials=model.beat_trials,
         features=model.features,
         inputs=prep.outputs,
         indicators=[prep.names[j] for j in prep.indicators],
