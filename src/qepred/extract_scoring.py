@@ -139,9 +139,14 @@ class Scorer:
                     layer,
                 )
             ids = torch.tensor(batch, device=self.device)
-            out = self.model(ids, past_key_values=past, use_cache=True)
+            out = self.model(ids, past_key_values=past, use_cache=True, logits_to_keep=1)
             logits = out.logits[:, -1, :].float().cpu().numpy().astype(np.float64)
+            del past, out  # the expanded prefix cache dominates memory; free it per batch
         return calibrated(logits, self.labels, np.ones(len(self.labels)))
+
+    def release(self) -> None:
+        if self.device == "mps":
+            self.torch.mps.empty_cache()
 
     def cache_layers(self) -> list[tuple[Any, Any]]:
         return [(layer.keys, layer.values) for layer in self.cache.layers]
@@ -207,6 +212,7 @@ def precompute(
             content_free_probabilities=scorer.content_free.tolist(),
             verbaliser_ids=scorer.labels,
             prefix_tokens=len(scorer.prefix),
+            batch_size=batch_size,
             prefilter=PREFILTER_VERSION,
         )
         save_method(conn, identity, description)
@@ -223,6 +229,7 @@ def precompute(
             count += len(batch)
             if time.monotonic() - reported > 60 or count == len(todo):
                 conn.commit()
+                scorer.release()
                 reported = time.monotonic()
                 rate = count / (reported - began)
                 eta = (len(todo) - count) / rate / 3600
