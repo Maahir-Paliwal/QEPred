@@ -311,6 +311,26 @@ No change. Already in `models.baseline` and `runner.evaluate`.
 - **Integration.** Add `FirmBias` dataclass (`target, w, kappa, center, residual_quantiles,
   prior, strength, trials`) with `forecast(rows) -> Forecast`, and
   `fit_firm_bias(train, valid, target, config) -> FirmBias`, in `baselines.py`.
+- **On validation, firm bias is mostly last-quarter persistence (archive
+  `v0-2026-12-22d`).** `mean_{t}_surprise_last_4q` needs all four prior surprises,
+  and `financials.history` stops at the first prior quarter that fails. It is missing
+  for 72 of 340 training events (21%) but **40 of 78 validation events (51%)**, which
+  then use the previous surprise alone. Validation has 25 firms, 16 of them affected.
+  The archive's quality rules cause every validation case:
+  - 28 events: rule A (consensus self-consistency) withheld a prior quarter's
+    consensus. Rule A excluded eight FY2023 Q2 snapshots, and FY2023 Q2 is the failing
+    quarter for 18 events. Each withheld quarter removes the four-quarter mean from up
+    to three later events. Affected: CSCO, DIS, HD, KO, LLY, MCD, MRK, NKE, NVDA, PEP,
+    VZ.
+  - 9 events: the prior release was excluded for its timing. GOOGL, HON and PFE (6)
+    were flagged `earlier_item_202_filing`; MSFT (3) had an unverified release time.
+  - 3 events: C-switch removed PG's prior EPS labels.
+
+  C-switch also removes WMT's four 2024 labels and two of SBUX's, so neither firm is in
+  the validation cohort at all. That shrinks the cohort but adds no fallbacks. The
+  feature construction is unchanged, because changing it would change every existing
+  model's inputs. Read the `firm_bias` validation results as a test of last-quarter
+  persistence for about half the events.
 
 ### 6.4 O1 `linear_<model>`: penalized linear quantile regression plus logistic
 
