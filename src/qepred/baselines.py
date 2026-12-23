@@ -1,15 +1,21 @@
 """Naive and off-the-shelf reference baselines. Every learned quantity uses training rows."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from sklearn.decomposition import PCA
+from sklearn.linear_model import LogisticRegression, QuantileRegressor
 
 from .dataset import Design, Observation
 from .financials import TARGETS, Target
-from .matrix import Array
-from .models import Forecast, outcomes
+from .matrix import DIMENSIONS, Array, Matrix, fit_pca, transform
+from .models import Calibration, Forecast, calibrate, outcomes
 
 PROBABILITY_CLIP = 1e-3
+CONSTANT = 1e-9  # relative standard deviation below which a column counts as constant
+QUANTILES = {"q10": 0.1, "q50": 0.5, "q90": 0.9}
+LINEAR = ("fundamentals", "full", "market_control", "no_early")
 
 
 def mae(prediction: Array, y: Array) -> float:
@@ -198,3 +204,248 @@ def fit_firm_biases(
     train: list[Observation], valid: list[Observation], config: Design
 ) -> dict[Target, FirmBias]:
     return {t: fit_firm_bias(train, valid, t, config) for t in TARGETS}
+
+
+def expand(x: Array, medians: Array, lower: Array, upper: Array, indicators: list[int]) -> Array:
+    """Append missingness indicators, impute medians and clip, on a copy of the inputs."""
+    flags = np.isnan(x[:, indicators]).astype(float)
+    filled = np.where(np.isnan(x), medians, x)
+    return np.column_stack([np.clip(filled, lower, upper), flags])
+
+
+@dataclass
+class Preprocessor:
+    """Training-fitted missingness indicators, median imputation, clipping and scaling.
+
+    Inputs are never modified in place, so stored features stay missing.
+    """
+
+    names: list[str]
+    medians: Array
+    lower: Array
+    upper: Array
+    complete: list[int]
+    indicators: list[int]
+    kept: list[int]
+    mean: Array
+    scale: Array
+    outputs: list[str]
+    groups: list[str]
+    dropped: list[str]
+
+    def apply(self, x: Array) -> Array:
+        if x.shape[1] != len(self.names):
+            raise ValueError("preprocessor input width changed")
+        values = expand(x, self.medians, self.lower, self.upper, self.indicators)[:, self.kept]
+        return np.asarray((values - self.mean) / self.scale, dtype=float)
+
+    def unseen(self, x: Array) -> int:
+        """Missing values in columns never missing in training, imputed with no indicator."""
+        return int(np.isnan(x[:, self.complete]).sum())
+
+
+def fit_preprocessor(x: Array, names: list[str], groups: list[str]) -> Preprocessor:
+    missing = np.isnan(x)
+    observed = ~missing.all(axis=0)
+    medians, lower, upper = np.zeros(x.shape[1]), np.zeros(x.shape[1]), np.zeros(x.shape[1])
+    if observed.any():
+        medians[observed] = np.nanmedian(x[:, observed], axis=0)
+        lower[observed], upper[observed] = np.nanquantile(x[:, observed], [0.01, 0.99], axis=0)
+    # Columns that share a training missingness pattern (a window's components and its
+    # sentiment, for example) share one indicator.
+    patterns: dict[bytes, int] = {}
+    for j in np.flatnonzero(missing.any(axis=0)):
+        patterns.setdefault(missing[:, j].tobytes(), int(j))
+    indicators = list(patterns.values())
+    every = names + [f"missing:{names[j]}" for j in indicators]
+    every_groups = groups + [groups[j] for j in indicators]
+    expanded = expand(x, medians, lower, upper, indicators)
+    # Constant columns, up to floating-point noise in derived features, carry no signal.
+    spread = expanded.std(axis=0)
+    varies = spread > CONSTANT * np.maximum(1.0, np.abs(expanded.mean(axis=0)))
+    kept = [int(j) for j in np.flatnonzero(varies)]
+    return Preprocessor(
+        names,
+        medians,
+        lower,
+        upper,
+        [int(j) for j in np.flatnonzero(~missing.any(axis=0))],
+        indicators,
+        kept,
+        expanded[:, kept].mean(axis=0),
+        spread[kept],
+        [every[j] for j in kept],
+        [every_groups[j] for j in kept],
+        [every[j] for j in np.flatnonzero(~varies)],
+    )
+
+
+def quantile_fit(z: Array, y: Array, quantile: float, alpha: float) -> QuantileRegressor:
+    return QuantileRegressor(quantile=quantile, alpha=alpha, solver="highs").fit(z, y)
+
+
+def linear_forecast(
+    quantiles: dict[str, QuantileRegressor],
+    classifier: LogisticRegression,
+    calibration: Calibration,
+    z: Array,
+) -> Forecast:
+    low, median, high = [np.asarray(quantiles[k].predict(z), dtype=float) for k in QUANTILES]
+    margins = np.asarray(classifier.decision_function(z), dtype=float)
+    return bounded(median, low, high, calibration.apply(margins))
+
+
+def coefficients(
+    quantiles: dict[str, QuantileRegressor], classifier: LogisticRegression
+) -> dict[str, Array]:
+    return {k: np.asarray(q.coef_, dtype=float) for k, q in quantiles.items()} | {
+        "beat": np.asarray(classifier.coef_[0], dtype=float)
+    }
+
+
+@dataclass
+class LinearModel:
+    name: str
+    target: Target
+    pca: PCA | None
+    dimension: int
+    alpha: float
+    features: list[str]
+    groups: list[str]
+    preprocessor: Preprocessor
+    quantiles: dict[str, QuantileRegressor]
+    classifier: LogisticRegression
+    calibration: Calibration
+    trials: list[dict[str, float]]
+
+    def inputs(self, rows: list[Observation]) -> Array:
+        design = transform(rows, self.name, self.pca).select(self.dimension)
+        if design.names != self.features:
+            raise ValueError("feature order changed")
+        return design.x
+
+    def forecast(self, x: Array) -> Forecast:
+        z = self.preprocessor.apply(x)
+        return linear_forecast(self.quantiles, self.classifier, self.calibration, z)
+
+    def predict(self, rows: list[Observation]) -> Forecast:
+        return self.forecast(self.inputs(rows))
+
+    def unseen(self, rows: list[Observation]) -> int:
+        return self.preprocessor.unseen(self.inputs(rows))
+
+
+def beat_classifier(z: Array, y: Array, alpha: float) -> LogisticRegression:
+    """L1 logistic regression; scikit-learn divides the penalty by n, so scale it back."""
+    return LogisticRegression(l1_ratio=1.0, alpha=alpha * len(y), max_iter=10_000).fit(z, y > 0)
+
+
+def select_linear(
+    name: str,
+    target: Target,
+    pca: PCA | None,
+    training: Matrix,
+    validation: Matrix,
+    y: Array,
+    valid: Array,
+    config: Design,
+) -> LinearModel:
+    if np.unique(y > 0).size < 2:
+        raise ValueError(f"{target} training needs both beat classes")
+    dimensions = sorted(d for d in DIMENSIONS if d <= pca.n_components_) if pca else [0]
+    if pca and not config.preliminary and len(dimensions) != len(DIMENSIONS):
+        raise ValueError(f"{name}: insufficient training data for 16/32/64 comparison")
+    trials: list[dict[str, float]] = []
+    candidates = []
+    for dimension in dimensions:
+        values = training.select(dimension)
+        prep = fit_preprocessor(values.x, values.names, values.groups)
+        z, check = prep.apply(values.x), prep.apply(validation.select(dimension).x)
+        for alpha in config.alphas:
+            median = quantile_fit(z, y, 0.5, alpha)
+            loss = mae(np.asarray(median.predict(check), dtype=float), valid)
+            nonzero = int(np.count_nonzero(median.coef_))
+            trials.append(
+                {"dimension": dimension, "alpha": alpha, "validation_mae": loss, "nonzero": nonzero}
+            )
+            candidates.append((loss, -alpha, dimension, median, prep, values, check))
+    # Ties go to the simpler candidate: larger penalty, then fewer components.
+    _, negative, dimension, median, prep, values, check = min(candidates, key=lambda c: c[:3])
+    alpha = -negative
+    z = prep.apply(values.x)
+    quantiles = {
+        "q10": quantile_fit(z, y, 0.1, alpha),
+        "q50": median,
+        "q90": quantile_fit(z, y, 0.9, alpha),
+    }
+    classifier = beat_classifier(z, y, alpha)
+    calibration = calibrate(np.asarray(classifier.decision_function(check), dtype=float), valid)
+    return LinearModel(
+        name,
+        target,
+        pca,
+        dimension,
+        alpha,
+        values.names,
+        values.groups,
+        prep,
+        quantiles,
+        classifier,
+        calibration,
+        trials,
+    )
+
+
+def fit_linear(
+    name: str, train: list[Observation], valid: list[Observation], config: Design
+) -> dict[Target, LinearModel]:
+    pca = fit_pca(train, name, config.seed)
+    x, v = transform(train, name, pca), transform(valid, name, pca)
+    return {
+        t: select_linear(name, t, pca, x, v, outcomes(train, t), outcomes(valid, t), config)
+        for t in TARGETS
+    }
+
+
+def edge(value: float, grid: Sequence[float]) -> bool:
+    return value in (min(grid), max(grid))
+
+
+def group_sums(values: Array, groups: list[str]) -> dict[str, float]:
+    labels = np.array(groups)
+    return {g: float(np.abs(values[labels == g]).sum()) for g in dict.fromkeys(groups)}
+
+
+def intercepts(
+    quantiles: dict[str, QuantileRegressor], classifier: LogisticRegression
+) -> dict[str, float]:
+    return {k: float(q.intercept_) for k, q in quantiles.items()} | {
+        "beat": float(classifier.intercept_[0])
+    }
+
+
+def linear_report(model: LinearModel, config: Design) -> dict[str, object]:
+    """Selection details: grid scores, choice, edges and standardized coefficients."""
+    prep = model.preprocessor
+    values = coefficients(model.quantiles, model.classifier)
+    dimensions = sorted({int(t["dimension"]) for t in model.trials})
+    return dict(
+        feature_set=model.name,
+        dimension=model.dimension,
+        alpha=model.alpha,
+        grid_edge=dict(
+            alpha=edge(model.alpha, config.alphas), dimension=edge(model.dimension, dimensions)
+        ),
+        calibration=model.calibration.method,
+        trials=model.trials,
+        features=model.features,
+        inputs=prep.outputs,
+        indicators=[prep.names[j] for j in prep.indicators],
+        dropped=prep.dropped,
+        intercepts=intercepts(model.quantiles, model.classifier),
+        coefficients={
+            k: dict(zip(prep.outputs, v.tolist(), strict=True)) for k, v in values.items()
+        },
+        group_abs_sums={k: group_sums(v, prep.groups) for k, v in values.items()},
+        nonzero={k: int(np.count_nonzero(v)) for k, v in values.items()},
+    )

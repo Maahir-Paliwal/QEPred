@@ -7,14 +7,20 @@ import pytest
 
 from qepred.archive import Archive
 from qepred.baselines import (
+    beat_classifier,
     firm_grid,
     fit_firm_bias,
+    fit_linear,
+    fit_preprocessor,
+    linear_report,
     mean_shift,
     median_shift,
+    quantile_fit,
 )
 from qepred.dataset import Design, Observation, build
 from qepred.encoding import Encoder
 from qepred.financials import TARGETS
+from qepred.matrix import fit_pca, transform
 from qepred.models import baseline, outcomes
 from tests.fixtures.synthetic import generate
 from tests.test_dataset import design
@@ -23,11 +29,44 @@ HISTORY = ("previous_{t}_surprise", "mean_{t}_surprise_last_4q", "{t}_beat_rate_
 
 
 @pytest.fixture(scope="module")
-def splits(tmp_path_factory):
+def archive(tmp_path_factory):
     folder = tmp_path_factory.mktemp("archive")
     generate(folder, 6, 12)
-    data = build(Archive(folder), Encoder(folder, sqlite3.connect(":memory:")), design())
+    return Archive(folder), Encoder(folder, sqlite3.connect(":memory:"))
+
+
+@pytest.fixture(scope="module")
+def splits(archive):
+    data = build(*archive, design())
     return data.rows["train"], data.rows["validation"]
+
+
+@pytest.fixture(scope="module")
+def holdout(archive):
+    return build(*archive, design(), holdout=True).rows["test"]
+
+
+def perturb(rows: list[Observation]) -> list[Observation]:
+    """Change every feature, news value and pooled vector, keeping the labels."""
+
+    def shift(values):
+        return {k: None if v is None else 1.5 * v + 1 for k, v in values.items()}
+
+    return [
+        replace(
+            r,
+            groups={g: shift(v) for g, v in r.groups.items()},
+            news={
+                s: replace(
+                    n,
+                    values=shift(n.values),
+                    pools={w: [x + 0.1 for x in p] for w, p in n.pools.items()},
+                )
+                for s, n in r.news.items()
+            },
+        )
+        for r in rows
+    ]
 
 
 def configure(**grids) -> Design:
@@ -156,3 +195,124 @@ def test_firm_bias_strength_ignores_validation(splits):
 def test_baseline_grids_are_validated(grids):
     with pytest.raises(ValueError, match="shrinkage|beat_strengths"):
         Design.model_validate({**design().model_dump(), **grids})
+
+
+def refit_linear(model, train):
+    """Recompute a linear model's training-fitted parts from training rows alone."""
+    config = design()
+    pca = fit_pca(train, model.name, config.seed)
+    values = transform(train, model.name, pca).select(model.dimension)
+    prep = fit_preprocessor(values.x, values.names, values.groups)
+    z = prep.apply(values.x)
+    y = outcomes(train, model.target)
+    fits = {
+        k: quantile_fit(z, y, q, model.alpha) for k, q in (("q10", 0.1), ("q50", 0.5), ("q90", 0.9))
+    }
+    return pca, prep, fits, beat_classifier(z, y, model.alpha)
+
+
+def assert_same_linear(model, pca, prep, fits, classifier):
+    if pca is None:
+        assert model.pca is None
+    else:
+        np.testing.assert_array_equal(model.pca.components_, pca.components_)
+        np.testing.assert_array_equal(model.pca.mean_, pca.mean_)
+    for field in ("medians", "lower", "upper", "mean", "scale"):
+        np.testing.assert_array_equal(getattr(model.preprocessor, field), getattr(prep, field))
+    assert model.preprocessor.outputs == prep.outputs
+    for k, fit in fits.items():
+        np.testing.assert_array_equal(model.quantiles[k].coef_, fit.coef_)
+        assert model.quantiles[k].intercept_ == fit.intercept_
+    np.testing.assert_array_equal(model.classifier.coef_, classifier.coef_)
+    np.testing.assert_array_equal(model.classifier.intercept_, classifier.intercept_)
+
+
+@pytest.mark.parametrize("name", ["fundamentals", "full", "market_control", "no_early"])
+def test_linear_forecasts_grid_and_report(splits, name):
+    train, valid = splits
+    config = configure()
+    for model in fit_linear(name, train, valid, config).values():
+        dims = {trial["dimension"] for trial in model.trials}
+        assert dims == ({0} if name in ("fundamentals", "market_control") else {16, 32})
+        assert len(model.trials) == len(config.alphas) * len(dims)
+        best = min(model.trials, key=lambda x: (x["validation_mae"], -x["alpha"], x["dimension"]))
+        assert (best["alpha"], best["dimension"]) == (model.alpha, model.dimension)
+        f = model.predict(valid)
+        check_forecast(f, len(valid))
+        copy = pickle.loads(pickle.dumps(model))
+        np.testing.assert_array_equal(copy.predict(valid).probability, f.probability)
+        report = linear_report(model, config)
+        assert set(report["coefficients"]) == {"q10", "q50", "q90", "beat"}
+        assert report["nonzero"]["q50"] == sum(
+            v != 0 for v in report["coefficients"]["q50"].values()
+        )
+        assert set(report["group_abs_sums"]["q50"]) <= set(model.groups)
+        assert report["grid_edge"]["alpha"] == (model.alpha in (0.003, 0.3))
+        model.features = model.features[::-1]
+        with pytest.raises(ValueError, match="feature order"):
+            model.predict(valid)
+
+
+def test_linear_large_penalty_is_constant(splits):
+    train, valid = splits
+    for t, model in fit_linear("fundamentals", train, valid, configure(alphas=[1e6])).items():
+        y = outcomes(train, t)
+        z = model.preprocessor.apply(model.inputs(train))
+        for k, q in (("q10", 0.1), ("q50", 0.5), ("q90", 0.9)):
+            assert not np.any(model.quantiles[k].coef_)
+            # The unpenalized intercept is a training q-quantile (any minimizer of pinball).
+            c = model.quantiles[k].intercept_
+            assert np.mean(y < c) <= q + 1e-9 and np.mean(y <= c) >= q - 1e-9
+        assert not np.any(model.classifier.coef_)
+        p = model.classifier.predict_proba(z)[:, 1]
+        np.testing.assert_allclose(p, np.mean(y > 0), atol=1e-4)  # solver tolerance
+
+
+def test_preprocessor_is_training_only_and_keeps_missing(splits):
+    train, valid = splits
+    x = transform(train, "full", fit_pca(train, "full", 42))
+    original = x.x.copy()
+    x.x[0, 0] = np.nan  # consensus_eps: missing once in training
+    x.x[:, 1] = 5.0  # constant column
+    stored = x.x.copy()
+    prep = fit_preprocessor(x.x, x.names, x.groups)
+    np.testing.assert_array_equal(x.x, stored)  # not imputed in place
+    missing = np.isnan(x.x).any(axis=0)
+    members = {x.names[j] for j in prep.indicators}
+    assert "consensus_eps" in members and members <= {x.names[j] for j in np.flatnonzero(missing)}
+    patterns = {np.isnan(x.x[:, j]).tobytes() for j in np.flatnonzero(missing)}
+    assert len(prep.indicators) == len(patterns)
+    assert x.names[1] in prep.dropped
+    z = prep.apply(x.x)
+    assert not np.isnan(z).any()
+    np.testing.assert_allclose(z.mean(axis=0), 0, atol=1e-9)
+    np.testing.assert_allclose(z.std(axis=0), 1, atol=1e-9)
+    assert prep.medians[0] == np.median(original[1:, 0])
+    assert prep.unseen(x.x) == 0
+    unseen = original.copy()
+    unseen[:2, 2] = np.nan
+    assert prep.unseen(unseen) == 2 * (not missing[2])
+    assert not np.isnan(prep.apply(unseen)).any()
+
+
+@pytest.mark.parametrize("name", ["fundamentals", "full", "market_control", "no_early"])
+def test_linear_fits_only_training_rows(splits, holdout, name):
+    train, valid = splits
+    config = configure(alphas=[0.01])
+    first = fit_linear(name, train, valid, config)
+    second = fit_linear(name, train, perturb(valid), config)
+    for t in TARGETS:
+        for model in (first[t], second[t]):
+            assert_same_linear(model, *refit_linear(model, train))
+        if name in ("fundamentals", "market_control"):
+            assert_same_linear(
+                second[t],
+                first[t].pca,
+                first[t].preprocessor,
+                first[t].quantiles,
+                first[t].classifier,
+            )
+        before = pickle.dumps(first[t])
+        first[t].predict(holdout)
+        first[t].predict(perturb(holdout))
+        assert pickle.dumps(first[t]) == before

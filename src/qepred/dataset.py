@@ -44,6 +44,7 @@ class Design(Record):
     # Reference-baseline grids, fixed before any validation result is seen.
     shrinkage: list[float] = Field(default=[0.0, 0.25, 0.5, 0.75, 1.0], min_length=1)
     persistence_weights: list[float] = Field(default=[0.0, 0.5, 1.0], min_length=1)
+    alphas: list[float] = Field(default=[0.003, 0.01, 0.03, 0.1, 0.3], min_length=1)
     beat_strengths: list[float] = Field(default=[0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 64.0], min_length=1)
 
     @model_validator(mode="after")
@@ -54,6 +55,7 @@ class Design(Record):
             raise ValueError("depth outside 1–8")
         grid("shrinkage", self.shrinkage, 0, 1)
         grid("persistence_weights", self.persistence_weights, 0, 1)
+        grid("alphas", self.alphas, 0, None, open_low=True)
         grid("beat_strengths", self.beat_strengths, 0, None, open_low=True)
         if not self.preliminary and (
             (self.validation_start - self.train_start).days < 3 * 365
