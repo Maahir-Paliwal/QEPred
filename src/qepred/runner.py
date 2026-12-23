@@ -28,6 +28,8 @@ from .evaluate import (
     volatility,
 )
 from .financials import TARGETS, Target
+from .llmforecast import fit_language_models
+from .llmprompt import ScoreCache, attach
 from .matrix import MODELS
 from .models import Baseline, Model, baseline, fit, outcomes
 from .return_projection import StageOne, fit_projection_models, news_starts, stage_one
@@ -48,6 +50,8 @@ def freeze(
     valid: list[Observation],
     config: Design,
     projection: tuple[StageOne, dict[Key, datetime]] | None = None,
+    *,
+    language: bool = False,
 ) -> Experiment:
     reference = {t: baseline(outcomes(train, t)) for t in TARGETS}
     models = {name: fit(name, train, valid, config) for name in MODELS}
@@ -58,6 +62,10 @@ def freeze(
         baselines |= fit_projection_models(stage, train, valid, config, starts)
     for name, pair in fit_analogues(train, valid, config, baselines["firm_bias"]).items():
         baselines[name] = {**pair}
+    if language:
+        # Zero-shot language-model scores already attached to the rows (`llmprompt`).
+        for name, scored in fit_language_models(train, valid, config).items():
+            baselines[name] = {**scored}
     vols = [v for r in train if (v := volatility(r)) is not None]
     fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:
@@ -127,6 +135,7 @@ def run(
     encoder_path: Path | None = None,
     cache: Path = Path("data/embeddings.sqlite"),
     final: bool = False,
+    forecast_cache: Path | None = None,
 ) -> None:
     config = Design.model_validate_json(design.read_bytes())
     db = Archive(archive)
@@ -149,26 +158,43 @@ def run(
         ]
         if encoder_path:
             args += ["--encoder", str(encoder_path)]
+        if forecast_cache:
+            args += ["--forecast-cache", str(forecast_cache)]
         if final:
             args.append("--final")
-        write(output / "manifest.json", manifest(db, encoder, config, shlex.join(args), final))
-        data = build(db, encoder, config)
+        if forecast_cache and not forecast_cache.is_file():
+            raise FileNotFoundError(f"forecast cache {forecast_cache} does not exist")
+        forecasts = ScoreCache(forecast_cache) if forecast_cache else None
+        extra = (forecasts.model,) if forecasts else ()
+        info = manifest(db, encoder, config, shlex.join(args), final)
+        if forecasts:
+            assert forecast_cache is not None
+            info["forecast_cache"] = forecasts.summary() | {"sha256": checksum(forecast_cache)}
+            info["text_models_training_data_end"] = max(
+                encoder.info.training_data_end, forecasts.model.training_data_end
+            ).isoformat()
+        write(output / "manifest.json", info)
+        data = build(db, encoder, config, models=extra)
         save_cohort(output, data)
         train, valid = data.rows["train"], data.rows["validation"]
+        if forecasts:
+            attach(db, encoder, train + valid, forecasts)
         # The article-return projection reads only pre-validation articles and prices.
         projection = (stage_one(db, encoder, config), news_starts(db, train))
-        fitted = freeze(output, train, valid, config, projection)
+        fitted = freeze(output, train, valid, config, projection, language=forecasts is not None)
         full = fitted.models["full"]["eps"]
         for split, rows in data.rows.items():
             save_features(output / split, rows, full)
         evaluate(output / "validation", fitted, valid, config)
         if final:
             # Only start holdout feature construction after all models are frozen.
-            holdout = build(db, encoder, config, holdout=True)
+            holdout = build(db, encoder, config, holdout=True, models=extra)
             folder = output / "holdout"
             folder.mkdir()
             save_cohort(folder, holdout)
             test = holdout.rows["test"]
+            if forecasts:
+                attach(db, encoder, test, forecasts)
             save_features(folder / "test", test, full)
             evaluate(folder / "test", fitted, test, config)
     write(

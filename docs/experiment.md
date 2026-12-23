@@ -44,6 +44,12 @@ On 2026-12-20 the project owner approved these models and the availability rule.
   ([embeddings](archive.md#embeddings-and-financial-sentiment)).
 - Never commit model weights. Record each model's commit, licence and training-data end
   in the run manifest. FinBERT's licence rules out commercial use.
+- **Optional scoring model, not yet approved by the owner:** `openai-community/gpt2-xl`,
+  pinned commit `15ea56dee5df4983c59b2538573817e1667135e2`, Modified MIT licence. Its card
+  says the training data cut off at the end of 2017 (WebText links through Dec 2017); the
+  gate uses the model date, 2019-02-28, as a conservative end. It is used only with
+  `--forecast-cache`, joins the availability gate then, and removes no event from the
+  2019-09-22 design ([method](news/news-llm-forecast.md)).
 
 ## Design file
 
@@ -141,6 +147,8 @@ test if a person has already inspected that period.
 | `linear_pls_full` | `linear_full`'s learner on `pls_full`'s inputs and projection. |
 | `proj_signals`, `proj_full`, `proj_no_early` | L1 linear quantile and logistic models on news scored by a ridge projection learned from article-level next-session market-adjusted returns: the firm four-quarter mean surprise, or the `linear_fundamentals` inputs, plus the mean projected score and story count per window and overall. `proj_no_early` uses the reclustered middle and late windows only. Training rows use a projection fitted without their own news years ([return projection](news/news-return-projection.md)). |
 | `analog_news`, `analog_no_early`, `analog_fundamentals` | `firm_bias` plus the mean residual of the k most similar training events of other firms, by firm-demeaned, whitened news pools (all windows, or the reclustered middle and late windows) or by fundamentals and surprise history ([analogues](news/news-analogues.md)). |
+| `llm_zero_shot` | Only with `--forecast-cache`. A zero-shot GPT-2 XL score, log P(beat) − log P(miss) given consensus, last quarter's surprise and the event's headlines, mapped to the surprise by unpenalized q10/q50/q90 regression on training rows; Platt-scaled score as beat probability ([method](news/news-llm-forecast.md)). |
+| `llm_firm`, `llm_no_news`, `llm_no_early` | As `llm_zero_shot` with the firm four-quarter mean surprise as a second input and a logistic beat classifier, using the full prompt, the prompt without headlines, or middle and late headlines only. |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each

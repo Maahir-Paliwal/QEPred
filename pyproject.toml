@@ -18,6 +18,12 @@ encoder = [
     "onnxruntime>=1.20",
     "tokenizers>=0.21,<1",
 ]
+llm = [
+    "huggingface-hub>=0.26",
+    "safetensors>=0.4",
+    "torch>=2.5",
+    "transformers>=4.46",
+]
 
 [dependency-groups]
 dev = [

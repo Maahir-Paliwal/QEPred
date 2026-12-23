@@ -1,15 +1,21 @@
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from qepred import runner
-from qepred.encoding import checksum
+from qepred import llmprompt, runner
+from qepred.archive import Archive
+from qepred.encoding import Encoder, checksum
 from qepred.evaluate import PROBABILISTIC
+from qepred.llmprompt import ScoreCache
+from qepred.llmscore import precompute
 from qepred.matrix import MODELS
 from qepred.runner import run
 from tests.fixtures.synthetic import generate
 from tests.test_dataset import design
+from tests.test_llmprompt import FAKE, FakeScorer
 
 
 def read(path: Path):
@@ -52,11 +58,11 @@ def test_frozen_holdout_and_exports(tmp_path, monkeypatch):
     builds = []
     original = runner.build
 
-    def build(db, encoder, config, *, holdout=False):
+    def build(db, encoder, config, *, holdout=False, **options):
         # Record whether every model, baselines included, was pickled before this build.
         frozen = [p.exists() for p in (dev / "models.pkl", final / "models.pkl")]
         builds.append((holdout, frozen))
-        return original(db, encoder, config, holdout=holdout)
+        return original(db, encoder, config, holdout=holdout, **options)
 
     monkeypatch.setattr(runner, "build", build)
     run(archive, spec, dev, cache=cache)
@@ -107,3 +113,40 @@ def test_frozen_holdout_and_exports(tmp_path, monkeypatch):
         )
         if row["model"] == "consensus":
             assert row["predicted_eps"] == row["consensus_eps"]
+
+
+LANGUAGE = {"llm_zero_shot", "llm_firm", "llm_no_news", "llm_no_early"}
+
+
+def test_forecast_cache_adds_language_models(tmp_path, monkeypatch):
+    archive = tmp_path / "archive"
+    generate(archive, 6, 12)
+    spec = tmp_path / "config.json"
+    spec.write_text(design().model_copy(update={"analog_dimensions": [2, 3]}).model_dump_json())
+    monkeypatch.setattr(llmprompt, "LANGUAGE_MODEL", FAKE)
+    db = Archive(archive)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        cache = ScoreCache(tmp_path / "scores.sqlite")
+        precompute(db, Encoder(archive, conn), design(), cache, FakeScorer(), log=lambda _: None)
+        cache.close()
+    plain, scored = tmp_path / "plain", tmp_path / "scored"
+    run(archive, spec, plain, cache=tmp_path / "cache")
+    run(archive, spec, scored, cache=tmp_path / "cache", forecast_cache=tmp_path / "scores.sqlite")
+    selection = read(scored / "selection.json")
+    assert set(selection["baselines"]) == BASELINES | LANGUAGE
+    assert selection["baselines"]["llm_firm"]["eps"]["kind"] == "llm"
+    manifest = read(scored / "manifest.json")
+    assert manifest["forecast_cache"]["model"]["model"] == "fake-lm"
+    assert "--forecast-cache" in manifest["command"]
+    comparisons = read(scored / "validation" / "comparisons.json")
+    assert "eps/llm_firm_vs_llm_no_news" in comparisons
+    assert "eps/llm_firm_vs_llm_no_news" not in read(plain / "validation" / "comparisons.json")
+
+    # Existing models' predictions are unchanged by the optional models.
+    def existing(folder):
+        lines = (folder / "validation" / "model_predictions.jsonl").read_text().splitlines()
+        return [line for line in lines if json.loads(line)["model"] not in LANGUAGE]
+
+    assert existing(plain) == existing(scored)
+    with pytest.raises(FileNotFoundError):
+        run(archive, spec, tmp_path / "missing", forecast_cache=tmp_path / "absent.sqlite")

@@ -1,6 +1,6 @@
 """Point, distributional and paired out-of-sample comparisons."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -239,7 +239,18 @@ COMPARISONS = (
     ("analog_fundamentals", "analog_news"),
     ("analog_no_early", "analog_news"),
     ("analog_news", "full"),
+    # Zero-shot language-model scores (docs/news/news-llm-forecast.md). Present only when
+    # the run is given a forecast cache.
+    ("median_shift", "llm_zero_shot"),
+    ("firm_bias", "llm_firm"),
+    ("median_shift", "llm_firm"),
+    ("llm_no_news", "llm_firm"),
+    ("llm_no_early", "llm_firm"),
+    ("llm_firm", "full"),
 )
+# Models that exist only with optional inputs; comparisons that need them are skipped
+# when they are absent. Any other missing model is an error.
+OPTIONAL = frozenset({"llm_zero_shot", "llm_firm", "llm_no_news", "llm_no_early"})
 # Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
 PROBABILISTIC = (
     ("median_shift", "full"),
@@ -250,6 +261,11 @@ PROBABILISTIC = (
     ("firm_bias", "analog_news"),
     ("median_shift", "analog_news"),
 )
+
+
+def available(pairs: Pairs, names: Collection[str]) -> list[tuple[str, str]]:
+    """Pairs whose models all exist, skipping only pairs that need an absent optional model."""
+    return [p for p in pairs if not any(n in OPTIONAL and n not in names for n in p)]
 
 
 def absolute_error(y: Array, f: Forecast) -> Array:
@@ -281,7 +297,7 @@ def comparisons(
     gains: Report = {}
     for target in TARGETS:
         y = outcomes(rows, target)
-        for base, candidate in pairs:
+        for base, candidate in available(pairs, results):
             diff = measure(y, results[base][target]) - measure(y, results[candidate][target])
             order = np.argsort(abs(diff))
             trimmed = diff[order[: max(1, int(len(rows) * 0.99))]]
@@ -377,7 +393,7 @@ def summary(scores: Scores, preliminary: bool, validation: bool) -> str:
             "| Comparison | All | " + " | ".join(y[5:] for y in years) + " |",
             "|---|" + "---:|" * (len(years) + 1),
         ]
-        for base, candidate in COMPARISONS:
+        for base, candidate in available(COMPARISONS, data):
             changes = []
             for k in ("all", *years):
                 a, b = data[base][k]["mae"], data[candidate][k]["mae"]

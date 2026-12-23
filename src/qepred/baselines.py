@@ -664,7 +664,17 @@ class Reported(Protocol):
     def report(self, config: Design) -> dict[str, object]: ...
 
 
-type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel | Reported | Analogue
+class External(Protocol):
+    """A reference model defined in another module, which describes itself."""
+
+    def predict(self, rows: list[Observation]) -> Forecast: ...
+
+    def describe(self, config: Design) -> dict[str, object]: ...
+
+
+type Reference = (
+    ConstantShift | FirmBias | LinearModel | SentimentModel | Reported | Analogue | External
+)
 
 
 def fit_baselines(
