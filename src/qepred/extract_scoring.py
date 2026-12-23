@@ -59,11 +59,15 @@ GPT2 = {
     )
 }
 SUFFIX = "\nSignal:"
+CHUNK = 4096  # texts per date-ordered chunk; batches are formed by length within a chunk
 
 
-def relevant_texts(files: Sequence[Path]) -> dict[str, str]:
-    """Digest to text for every relevant article; any invalid line stops the run."""
-    texts: dict[str, str] = {}
+def relevant_texts(files: Sequence[Path]) -> dict[str, tuple[str, datetime]]:
+    """Digest to text and earliest publication for every relevant article.
+
+    Any invalid line stops the run.
+    """
+    texts: dict[str, tuple[str, datetime]] = {}
     for file in files:
         with file.open("rb") as stream:
             for number, line in enumerate(stream, 1):
@@ -73,7 +77,9 @@ def relevant_texts(files: Sequence[Path]) -> dict[str, str]:
                     raise ValueError(f"{file}:{number}: invalid article: {error}") from error
                 if relevant(article):
                     text = article_text(article)
-                    texts.setdefault(text_id(text), text)
+                    key = text_id(text)
+                    if key not in texts or article.published < texts[key][1]:
+                        texts[key] = (text, article.published)
     return texts
 
 
@@ -145,6 +151,10 @@ class Scorer:
         return q / q.sum(axis=1, keepdims=True)
 
 
+def chunks(items: list[str], size: int) -> list[list[str]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
 def length_batches(tokens: dict[str, list[int]], size: int) -> list[list[str]]:
     """Digests grouped by token length, in a fixed order, at most `size` per batch."""
     groups: dict[int, list[str]] = {}
@@ -178,7 +188,9 @@ def precompute(
                 "SELECT digest FROM article_signals WHERE identity=?", (identity,)
             )
         }
-        todo = sorted(d for d in texts if d not in done)[:limit]
+        # Oldest texts first, so earlier periods are complete before later ones start.
+        todo = sorted((d for d in texts if d not in done), key=lambda d: (texts[d][1], d))
+        todo = todo[:limit]
         log(f"{len(texts)} relevant texts, {len(done)} cached, {len(todo)} to score")
         scorer = Scorer(model.model, model.revision, device, dtype, threads)
         description = dict(
@@ -192,10 +204,14 @@ def precompute(
         )
         save_method(conn, identity, description)
         conn.commit()
-        tokens = {d: scorer.tokens(texts[d]) for d in todo}
         began, count, reported = time.monotonic(), 0, time.monotonic()
-        for batch in length_batches(tokens, batch_size):
-            p = scorer.score([tokens[d] for d in batch])
+        batches = (
+            batch
+            for chunk in chunks(todo, CHUNK)
+            for batch in length_batches({d: scorer.tokens(texts[d][0]) for d in chunk}, batch_size)
+        )
+        for batch in batches:
+            p = scorer.score([scorer.tokens(texts[d][0]) for d in batch])
             save_signals(conn, identity, zip(batch, p.tolist(), strict=True))
             count += len(batch)
             if time.monotonic() - reported > 60 or count == len(todo):
