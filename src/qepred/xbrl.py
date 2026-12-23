@@ -61,6 +61,8 @@ TOTAL_REVENUE = (
     "RevenueFromContractWithCustomerIncludingAssessedTax",
 )
 LISTED_TOLERANCE = timedelta(days=7)  # a listed ex-date this close to a share restatement agrees
+# A year-to-date total under a concept its filing ranks below another, at another value.
+MISMATCH = "ytd_concept_mismatch"
 
 
 class Audit(Record):
@@ -546,6 +548,7 @@ class Builder:
         detected, self.anomalies = detect_splits(self.ix)
         self.splits, self.listing = listed_splits(self.ix, detected, listed, coverage)
         self.periods, self.audit = quarters(self.ix, self.cal, company, reference or {})
+        self.rejected: dict[Period, list[tuple[str, str, str]]] = defaultdict(list)
 
     def close(self, a: float, b: float) -> bool:
         relative, absolute = YTD_TOLERANCE
@@ -610,7 +613,8 @@ class Builder:
                 found = self.derive(name, concept, period, accn)
                 if isinstance(found, Obs):
                     return found
-                reason = reason or found
+                if reason is None or (found or "").startswith(MISMATCH):
+                    reason = found or reason
         return reason
 
     def agree(self, a: float, b: float) -> bool:
@@ -670,8 +674,59 @@ class Builder:
             reason += f"; {other} is not evidenced as the same measure this year"
         return reason
 
+    def narrower(self, name: str, fact: Fact) -> str | None:
+        """A concept ranked above `fact`'s that the same filing reports for the same period at
+        another value: in that filing `fact`'s concept is a different measure, such as UNP's
+        2019-2021 10-Qs tagging freight revenue under the contract-revenue concept beside total
+        Revenues, while its 10-Ks tag total revenue under the contract-revenue concept."""
+        ranked = FIELDS[name].concepts
+        for higher in ranked[: ranked.index(fact.concept)]:
+            other = self.ix.at(name, higher, fact.start, fact.end, fact.accn)
+            if other is not None and not self.agree(other.value, fact.value):
+                return (
+                    f"{fact.accn} reports {higher} {other.value:g} beside {fact.concept} "
+                    f"{fact.value:g} for {fact.start}..{fact.end}"
+                )
+        return None
+
+    def same_measure(self, name: str, total: Fact, other: str) -> str | None:
+        """Evidence in the total's own filing that its concept is `other`'s measure: every
+        period of this or the prior fiscal year it reports under its concept, where `other` is
+        known by then, matches `other`'s value within 0.5%, and at least one does."""
+        lo = self.cal.year_start(total.start - DAY) or total.start
+        found = None
+        for (n, c, s, e), rows in self.ix.by_key.items():
+            if (n, c) != (name, total.concept) or s < lo or e > total.end:
+                continue
+            mine = next((f for f in rows if f.accn == total.accn), None)
+            theirs = self.ix.latest(name, other, s, e, total.accn)
+            if mine is None or theirs is None:
+                continue
+            if not self.agree(mine.value, theirs.value):
+                return None
+            found = found or (
+                f"{total.accn} reports {s}..{e} as {mine.value:g} under {c} "
+                f"and {theirs.accn} as {theirs.value:g} under {other}"
+            )
+        return found
+
+    def substitute(self, name: str, total: Fact, prior: Fact) -> tuple[Fact, str] | str:
+        """The subtracted filing's own measure for its year-to-date period, under a concept it
+        ranks above the one the total uses, when the total's filing evidences the two concepts
+        as one measure."""
+        ranked = FIELDS[name].concepts
+        for other in ranked[: ranked.index(prior.concept)]:
+            if self.ix.at(name, other, prior.start, prior.end, prior.accn) is None:
+                continue
+            replacement = self.ix.latest(name, other, prior.start, prior.end, total.accn)
+            evidence = self.same_measure(name, total, other)
+            if replacement is not None and evidence is not None:
+                return replacement, evidence
+        return f"{total.accn} does not evidence {total.concept} as the subtracted filing's measure"
+
     def derive(self, name: str, concept: str, period: Period, accn: str) -> Obs | str | None:
-        """This filing's year-to-date total less the previous one, when both share a basis."""
+        """This filing's year-to-date total less the previous one, when both share a basis
+        and, in each filing, the concept is the measure the filing ranks first."""
         start, end = period
         first = self.cal.year_start(start)
         total = None if first is None else self.ix.at(name, concept, first, end, accn)
@@ -685,6 +740,18 @@ class Builder:
                 return found
             prior, evidence = found
             bridged = f"{prior.concept}: {evidence}"
+        problem = self.narrower(name, total)
+        if problem is None and bridged is not None:
+            problem = self.narrower(name, prior)
+        if problem is not None:
+            return f"{MISMATCH}: {concept}: {problem}"
+        problem = self.narrower(name, prior)
+        if problem is not None:
+            swapped = self.substitute(name, total, prior)
+            if isinstance(swapped, str):
+                return f"{MISMATCH}: {concept}: {problem}; {swapped}"
+            prior, evidence = swapped
+            bridged = f"{prior.concept}: {MISMATCH} ({problem}); {evidence}"
         if self.revised(total) != self.revised(prior):
             return (
                 f"{concept}: only one of {total.accn} and {prior.accn} revised its total, "
@@ -741,8 +808,11 @@ class Builder:
                 if isinstance(seen, Obs):
                     state[name] = seen
                     reasons.pop(name, None)
-                elif seen is not None and name not in state:
-                    reasons[name] = seen
+                elif seen is not None:
+                    if seen.startswith(MISMATCH):
+                        self.rejected[period].append((accn, name, seen))
+                    if name not in state:
+                        reasons[name] = seen
             for name in SPLIT_FIELDS:
                 if name in state and epoch(self.ix, self.splits, state[name].accn) != n:
                     del state[name]
@@ -860,6 +930,9 @@ class Builder:
             )
 
         found, reasons = self.vintages(period, label[1])
+        for accn, name, reason in self.rejected.pop(period, []):
+            if self.ix.filings[accn].public <= retrieved:
+                note("flag", f"{name}_{reason}; not derived from this filing", name, accn)
         if not found:
             why = "; ".join(f"{k}: {reasons[k]}" for k in ("revenue", "eps") if k in reasons)
             note("excluded", f"no usable revenue or EPS for this quarter. {why}".strip())
@@ -905,7 +978,8 @@ class Builder:
                     if o.note:
                         note("flag", o.note, k, v.accn)
                     if o.bridged:
-                        note("flag", f"{k}_concept_bridged: subtracted {o.bridged}", k, v.accn)
+                        kind = MISMATCH if MISMATCH in o.bridged else "concept_bridged"
+                        note("flag", f"{k}_{kind}: subtracted {o.bridged}", k, v.accn)
                 if (
                     filing.fp in (f"Q{label[1]}", "FY" if label[1] == 4 else "")
                     and filing.fy != label[0]

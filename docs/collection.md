@@ -492,8 +492,23 @@ months, which once made every Q4 look like a new year and left its revenue under
   evidence, and `provenance.jsonl` names the subtracted concept under `bridged`. On the V0
   universe this recovers Alphabet's 2020 and 2021 Q4 and Pfizer's 2022 Q4 at their 10-Ks;
   Pfizer's 2020 Q4 stays missing, since the Upjohn spin-off recast its prior year.
+- Each subtracted total must be its filing's own measure. If the 10-K (or the later 10-Q)
+  reports a higher-ranked concept for the same period at a value more than 0.5% away, its
+  concept is a different measure there, and nothing is derived from it. The same holds for
+  the earlier total. Then the earlier filing's higher-ranked total is subtracted instead,
+  but only when the 10-K shows its concept is that measure: every period of this or the
+  prior fiscal year that the 10-K reports under its concept must match the other
+  concept's latest value within 0.5%, and at least one must. Otherwise the quarter stays
+  missing. The audit flags `<field>_ytd_concept_mismatch` either way, including when an
+  older vintage stands. Union Pacific is the case: its 2019–2021 10-Qs tagged freight
+  revenue as `RevenueFromContractWithCustomerExcludingAssessedTax` beside total `Revenues`,
+  while its 10-Ks tagged total revenue under the contract concept. Subtracting freight nine
+  months from a total year had overstated 2021 Q4 by about $1.1B. It had also written
+  restated 2019 and 2020 Q4 vintages from the 2022 10-K.
 - If earlier standalone quarters do not add up to the subtracted total, the year had a
   restatement. The derivation stands, since the totals share the newer basis. It is flagged.
+  KO 2019, XOM 2019 and MRK 2021 Q4 revenue show this: the year-to-date totals reflect a
+  recast (MRK's Organon spin-off), while the first quarter's 10-Q value does not.
 - EPS and diluted shares are not additive. They are never derived. Since the SEC dropped
   quarterly data from 10-Ks in 2021, most Q4 EPS and all Q4 shares are missing.
 
