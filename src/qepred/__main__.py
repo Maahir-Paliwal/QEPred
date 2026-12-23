@@ -18,6 +18,11 @@ def main() -> None:
     parser.add_argument(
         "--final", action="store_true", help="evaluate holdout after freezing all choices"
     )
+    parser.add_argument(
+        "--forecast-cache",
+        type=Path,
+        help="precomputed language-model log-likelihoods (python -m qepred.llmscore)",
+    )
     args = parser.parse_args()
     run(
         args.archive,
@@ -26,6 +31,7 @@ def main() -> None:
         encoder_path=args.encoder,
         cache=args.cache,
         final=args.final,
+        forecast_cache=args.forecast_cache,
     )
     print(f"Completed {args.output} ({'including holdout' if args.final else 'development only'})")
 

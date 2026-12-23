@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from sklearn.decomposition import PCA
@@ -642,7 +643,15 @@ def sentiment_report(model: SentimentModel, config: Design) -> dict[str, object]
     )
 
 
-type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel
+class External(Protocol):
+    """A reference model defined in another module, which describes itself."""
+
+    def predict(self, rows: list[Observation]) -> Forecast: ...
+
+    def describe(self, config: Design) -> dict[str, object]: ...
+
+
+type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel | External
 
 
 def fit_baselines(
@@ -693,7 +702,9 @@ def describe(model: Reference, config: Design) -> dict[str, object]:
         return {"kind": "firm_bias", **firm_report(model, config)}
     if isinstance(model, LinearModel):
         return {"kind": "linear", **linear_report(model, config)}
-    return {"kind": "sentiment", **sentiment_report(model, config)}
+    if isinstance(model, SentimentModel):
+        return {"kind": "sentiment", **sentiment_report(model, config)}
+    return model.describe(config)
 
 
 def imputations(
