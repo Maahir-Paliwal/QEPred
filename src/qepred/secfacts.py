@@ -94,7 +94,8 @@ def periods(facts: dict[str, Any]) -> list[Period]:
     """Quarters each filing reports as its own current period, ignoring comparatives.
 
     Q1–Q3 come from original 10-Q filings. Q4 runs from the day after Q3 to the 10-K year end,
-    only when Q1 starts the same fiscal year. Amended filings are ignored. Quarter numbers
+    only when Q1 starts the same fiscal year; a 10-K's year counts whatever its `fp` tag
+    (Costco's FY2019 10-K says Q4). Amended filings are ignored. Quarter numbers
     follow `interim_quarter` and fiscal years `fiscal_years`, so mis-tagged `fp` or `fy`
     values in a few filings do not drop or relabel quarters.
     """
@@ -110,9 +111,7 @@ def periods(facts: dict[str, Any]) -> list[Period]:
         if r["accn"] not in longest or days(r) > days(longest[r["accn"]]):
             longest[r["accn"]] = r
     number = {a: interim_quarter(r, days(r)) for a, r in longest.items() if r["form"] == "10-Q"}
-    annual = [
-        r for r in own if r["form"] == "10-K" and 350 <= days(r) <= 380 and r.get("fp") == "FY"
-    ]
+    annual = [r for r in own if r["form"] == "10-K" and 350 <= days(r) <= 380]
     ytd = [
         r
         for a, r in longest.items()

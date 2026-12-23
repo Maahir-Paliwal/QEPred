@@ -164,6 +164,21 @@ def test_mis_tagged_10q_quarter_and_10k_year_are_corrected():
     assert len(labels(rows)) == 8
 
 
+def test_10k_tagged_q4_still_closes_the_year():
+    # Costco's FY2019 10-K tags its fiscal period Q4, not FY; its year still derives Q4.
+    rows = [
+        fact("2018-09-03", "2018-11-25", 1.73, "a", 2019, "Q1", "10-Q", "2018-12-20"),
+        fact("2018-11-26", "2019-02-17", 2.01, "b", 2019, "Q2", "10-Q", "2019-03-13"),
+        fact("2018-09-03", "2019-02-17", 3.74, "b", 2019, "Q2", "10-Q", "2019-03-13"),
+        fact("2019-02-18", "2019-05-12", 2.05, "c", 2019, "Q3", "10-Q", "2019-06-06"),
+        fact("2018-09-03", "2019-05-12", 5.79, "c", 2019, "Q3", "10-Q", "2019-06-06"),
+        fact("2018-09-03", "2019-09-01", 8.26, "k", 2019, "Q4", "10-K", "2019-10-11"),
+        fact("2019-05-13", "2019-09-01", 2.47, "k", 2019, "Q4", "10-K", "2019-10-11"),
+    ]
+    assert labels(rows)[-1] == (2019, 4, "2019-05-13", "2019-09-01")
+    assert periods(facts_of(rows))[-1].eps_diluted == 2.47
+
+
 def test_twelve_week_year_to_date_keeps_the_tagged_quarter():
     # PepsiCo's Q2 year to date is 24 weeks: it implies Q2, so the tag stands.
     assert interim_quarter({"fp": "Q2"}, 168) == 2
