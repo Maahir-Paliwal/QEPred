@@ -597,7 +597,7 @@ def assemble(
             continue
         audit.add("consensus_snapshots", "flag", "preliminary, undated (§14)", c)
         consensus.append(c)
-    for company in names:
+    for company in sorted(names):
         provider = [r for r in reported_all if r["company"] == company]
         for key, reason in gaap_labels(gaap_comparisons(provider, since)).items():
             event = all_events.get(key)
