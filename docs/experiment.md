@@ -74,6 +74,9 @@ Optional settings and implementation choices follow.
 | `alphas` | [0.003, 0.01, 0.03, 0.1, 0.3] | L1 penalty for the `linear_*` quantile models. |
 | `beat_alphas` | [0.0003, 0.001, 0.003, 0.01, 0.03] | Per-observation L1 penalty for the `linear_*` beat classifiers. |
 | `recency_lambdas` | [0, 0.5, 1, 2] | `sentiment_decay` window weights (λ², λ, 1) for early, middle and late. |
+| `analog_dimensions` | [16, 32] | Whitened PCA components for the `analog_*` models, capped at the fitted size. |
+| `analog_neighbours` | [5, 10, 20, 40] | Number of neighbours k for the `analog_*` models. |
+| `analog_temperatures` | [0.05, 0.1] | Softmax temperatures on cosine similarity for the `analog_*` models; uniform weights are always a candidate. |
 
 Baseline grids must be strictly increasing. Fix them before any run and never widen
 them after seeing validation results.
@@ -133,6 +136,7 @@ test if a person has already inspected that period.
 | `firm_bias` | Training median plus κ times the departure of a recency-weighted firm surprise history from it. Training residual quantiles and a beta-binomial firm beat rate. |
 | `linear_fundamentals`, `linear_full`, `linear_market_control`, `linear_no_early` | The XGBoost model's inputs and training PCA, with L1 linear quantile regression and an L1 logistic beat classifier. |
 | `sentiment_all`, `sentiment_no_early`, `sentiment_decay` | Linear quantile and logistic regressions on the firm four-quarter mean surprise and a count-weighted mean sentiment over all windows, the reclustered middle and late windows, or recency weights chosen on validation. |
+| `analog_news`, `analog_no_early`, `analog_fundamentals` | `firm_bias` plus the mean residual of the k most similar training events of other firms, by firm-demeaned, whitened news pools (all windows, or the reclustered middle and late windows) or by fundamentals and surprise history ([analogues](news/news-analogues.md)). |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each
