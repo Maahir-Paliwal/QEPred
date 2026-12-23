@@ -307,3 +307,69 @@ above. The design below was committed before its first development run.
   interval test the news.
 - **Comparisons appended:** `pls_residual` vs `firm_bias` (key), vs `median_shift`, vs
   `pls_full`.
+
+### `pls_residual` validation results (written after its first run)
+
+Run `artifacts/news-supervised-pooling-dev2`; the repeat run
+`artifacts/news-supervised-pooling-dev2-repeat` is byte-identical (all models' rows,
+`metrics.json`, `models_sha256`). All 20 existing models and the four earlier PLS
+models have byte-identical validation rows to the reference and to the first
+development run.
+
+| Model | EPS MAE | Revenue MAE | EPS 80% coverage / width | Revenue 80% coverage / width |
+|---|---:|---:|---|---|
+| `median_shift` | 0.14487 | 0.02206 | 0.910 / 0.700 | 0.897 / 0.0895 |
+| `firm_bias` | 0.13396 | 0.02206 | 0.923 / 0.714 | 0.897 / 0.0895 |
+| `pls_full` | 0.15484 | 0.02184 | 0.897 / 0.658 | 0.859 / 0.0869 |
+| `pls_residual` | 0.13199 | 0.02106 | 0.910 / 0.720 | 0.885 / 0.1063 |
+
+Brier and AUC equal `firm_bias`'s by construction (EPS 0.1178 / 0.521, revenue
+0.1983 / 0.617).
+
+| Comparison | EPS gain [company 95%] | Improved | Revenue gain [company 95%] | Improved |
+|---|---|---:|---|---:|
+| `pls_residual` vs `firm_bias` | +0.0020 [−0.0001, +0.0043] | 16/25 | +0.00100 [−0.00064, +0.00261] | 15/25 |
+| `pls_residual` vs `median_shift` | +0.0129 [−0.0186, +0.0432] | 16/25 | +0.00100 [−0.00064, +0.00261] | 15/25 |
+| `pls_residual` vs `pls_full` | +0.0228 [−0.0146, +0.0687] | 14/25 | +0.00078 [−0.00230, +0.00385] | 13/25 |
+
+(Revenue `firm_bias` chose κ = 0, so it equals `median_shift` there.)
+
+**Read this as noise, not signal.** Every interval includes zero, and the small
+gains over `firm_bias` are what selecting the best of 25 (k, α) candidates on the same
+78 events would produce:
+
+- Both targets chose the **smallest penalty** in the grid (α = 0.003, grid edge). EPS
+  chose k = 1 with three nonzero coefficients, one of them the missingness indicator
+  for the early window (firm has fewer than two earlier early-window pools), which is not
+  news content. Most other candidates lose to `firm_bias` (EPS k = 3, α = 0.003:
+  0.1408 against 0.1340); at α ≥ 0.1 every coefficient is zero and the model equals
+  `firm_bias`.
+- **No out-of-fold signal in training.** The residual components' correlations with
+  the residual target are 0.17–0.23 in-sample but about zero out of fold (EPS
+  0.03, 0.06, −0.09, 0.02, 0.03, 0.02; revenue −0.05, 0.06, −0.01, −0.09, −0.04, −0.11).
+  Firm-demeaning removed the firm-identity covariance, as intended, and nothing that
+  transfers across years remains.
+- Revenue intervals widen (0.106 against 0.090) without better coverage.
+
+**What residual component 1 loads on.** All 392,387 distinct training-period article
+texts were scored after subtracting each firm's mean training-period article vector (an
+approximation to the model's earlier-pool mean). Because of that subtraction the
+company share of variance is zero by construction, so it carries no information here.
+
+- **EPS, highest:** Benzinga multi-ticker market wraps and listicles from 2023
+  ("10 Information Technology Stocks Whale Activity In Today's Session…", "Benzinga's
+  Top Ratings Upgrades, Downgrades For August 31, 2023…"). **Lowest:** single-company
+  negative big-tech stories ("Google Employee Says She Was Laid Off Hours After Giving
+  Birth", "Alphabet Shares Fall After Quarterly Earnings Reveal Slowing Revenue Growth",
+  tax and capex pieces on Amazon, Apple, Microsoft).
+- **Revenue, highest:** the same 2023 Benzinga market-wrap format. **Lowest:** 2020
+  COVID-era company headlines ("Apple revenue to take coronavirus hit", "Amazon drops
+  COVID-19 paid sick leave", "Costco gets coronavirus profit boost").
+
+Once firm identity is removed, the most surprise-covariant direction in training is
+**period and source format** (2020 pandemic coverage versus the 2023 Benzinga wrap
+style), not event-specific content. That kind of direction cannot transfer to a
+held-out year, which is why its out-of-fold correlation is about zero. It also points
+at a data issue for every news model: the GDELT mix changes over time (Benzinga
+multi-ticker wraps mention many firms and dominate 2023), so text features partly
+encode the calendar.
