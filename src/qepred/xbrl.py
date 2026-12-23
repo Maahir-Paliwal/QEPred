@@ -12,8 +12,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 
 from .contracts import Basis, Financial, Record, Timestamp, quarter_length
-from .disclosures import public
-from .timing import ET
+from .timing import ET, public
 
 SOURCE = "sec_companyfacts"
 DAY = timedelta(days=1)

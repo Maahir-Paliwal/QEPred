@@ -1,6 +1,6 @@
 """US cash market sessions, with holiday and shortened-session closes."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import cache
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -25,6 +25,18 @@ def calendar() -> Any:
 def session_close(day: date) -> datetime:
     value: datetime = calendar().session_close(str(day)).to_pydatetime()
     return value.astimezone(UTC)
+
+
+def public(accepted: datetime) -> datetime:
+    """EDGAR releases filings accepted after 17:30 ET at 06:00 on the next business day."""
+    local = accepted.astimezone(ET)
+    if local.time() < time(17, 30) and calendar().is_session(str(local.date())):
+        return accepted
+    following = calendar().date_to_session(
+        str(local.date() + timedelta(days=1 if local.time() >= time(17, 30) else 0)),
+        direction="next",
+    )
+    return datetime.combine(following.date(), time(6), ET).astimezone(UTC)
 
 
 def cutoff(event: Event, buffer_minutes: int = 5) -> datetime:

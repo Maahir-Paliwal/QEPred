@@ -4,7 +4,7 @@ import json
 from argparse import ArgumentParser
 from collections import Counter
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
@@ -15,7 +15,7 @@ from .collect import Issuer, ReleaseTime, filings, limit, releases
 from .contracts import Article, Record
 from .news import window
 from .newswire import INDEX, ReleaseError, english, fetch, links, months, normalize, parse, titled
-from .timing import ET, calendar
+from .timing import public
 from .wayback import Client, Stopped
 
 WIRE, SEC = "prnewswire", "sec-8k"
@@ -54,18 +54,6 @@ class Rejected(Record):
     url: str
     status: str  # "excluded" is a decision, "failed" is a source error to retry
     reason: str
-
-
-def public(accepted: datetime) -> datetime:
-    """EDGAR releases filings accepted after 17:30 ET at 06:00 on the next business day."""
-    local = accepted.astimezone(ET)
-    if local.time() < time(17, 30) and calendar().is_session(str(local.date())):
-        return accepted
-    following = calendar().date_to_session(
-        str(local.date() + timedelta(days=1 if local.time() >= time(17, 30) else 0)),
-        direction="next",
-    )
-    return datetime.combine(following.date(), time(6), ET).astimezone(UTC)
 
 
 def notices(client: Client, issuer: Issuer, start: date, end: date) -> list[Article]:
