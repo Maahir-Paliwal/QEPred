@@ -90,6 +90,15 @@ no key. Run it once a day from the repository root until `run.json` says `comple
 uv run --locked python -m qepred.avcollect data/raw/pilot.json data/raw/alphavantage
 ```
 
+`--sec-financials data/raw/sec_financials_v3` lets `reported.jsonl` compare provider EPS
+with SEC diluted GAAP EPS on one basis. Alpha Vantage restates reported EPS for later
+splits, while SEC values are as filed, so the SEC value is divided by the split factor
+added since the quarter (`eps_split_scale`, the latest quarter's `split_basis` factor over
+the quarter's own). `eps_equals_gaap` is true when they agree within half a cent. Without
+the option, or for a quarter missing from it, it is null and flagged
+`gaap_split_scale_unknown`. Before this, Walmart's split-restated 0.21 was compared with
+its as-filed 0.62 and called different.
+
 The issuers file has the same fields as for consensus. Every company costs two
 requests. A run requests a company only when both requests fit in the budget, so it
 always finishes whole companies, in file order.
@@ -117,7 +126,7 @@ Every run rebuilds these files from the cache.
 | Output | Content |
 | --- | --- |
 | `estimates.jsonl` | Every `fiscal quarter` estimate row, with `undated: true`, the mapped SEC period, the assumed effective time and flags |
-| `reported.jsonl` | Every reported quarter: provider EPS, SEC diluted GAAP EPS, release timing and its agreement with SEC |
+| `reported.jsonl` | Every reported quarter: provider EPS, SEC diluted GAAP EPS and whether they agree on one split basis, release timing and its agreement with SEC |
 | `consensus_snapshots.jsonl` | Records matching the `Consensus` contract, for reported quarters mapped to an SEC period whose release time an 8-K confirms |
 | `failed.json` | Symbols the provider rejected |
 | `run.json` | Completeness, stop reason, requests used and left, counts per company, timing and basis agreement, flag totals |

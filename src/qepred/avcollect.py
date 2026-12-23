@@ -6,8 +6,9 @@ finish. Outputs are rebuilt from the cache on every run, so rerun daily until co
 
 import json
 from argparse import ArgumentParser
-from collections import Counter
-from datetime import UTC, datetime
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -16,7 +17,9 @@ from pydantic import TypeAdapter
 
 from . import wayback
 from .alphavantage import FIELDS, Budget, Client, Response, Stopped, SymbolError, api_key
+from .assemble import factor
 from .collect import Issuer, filings, item_202
+from .contracts import Financial
 from .estimates import consensus, estimates, period, release, reports
 from .secfacts import Period, company_facts, periods
 
@@ -75,6 +78,37 @@ def sec_context(sec: wayback.Client, cik: int) -> tuple[list[datetime], list[Per
     return accepted, periods(company_facts(sec, cik))
 
 
+GAAP_TOLERANCE = 0.005  # USD per share, on the provider's split-restated basis
+
+
+def gaap_equality(
+    reported: float | None, gaap: float | None, scale: float | None
+) -> tuple[bool | None, str | None]:
+    """Whether provider EPS equals SEC diluted GAAP EPS once both are on the provider's basis.
+
+    Alpha Vantage restates EPS for later splits; SEC values are as filed. `scale` is the shares
+    per share added by splits after the quarter was filed.
+    """
+    if reported is None or gaap is None:
+        return None, None
+    if scale is None:
+        return None, "gaap_split_scale_unknown"
+    return abs(gaap / scale - reported) < GAAP_TOLERANCE, None
+
+
+def split_scales(originals: Iterable[Financial]) -> dict[str, dict[tuple[date, date], float]]:
+    """Per company and quarter, the factor that later splits added: the latest quarter's split
+    basis over the quarter's own (the factor `assemble.as_filed` applies to provider EPS)."""
+    by_company: dict[str, list[Financial]] = defaultdict(list)
+    for row in originals:
+        by_company[row.company].append(row)
+    out: dict[str, dict[tuple[date, date], float]] = {}
+    for company, rows in by_company.items():
+        latest = factor(max(rows, key=lambda r: r.period_end))
+        out[company] = {(r.period_start, r.period_end): latest / factor(r) for r in rows}
+    return out
+
+
 def normalize(
     issuer: Issuer,
     est: Response,
@@ -82,10 +116,13 @@ def normalize(
     accepted: list[datetime],
     known: list[Period],
     buffer_minutes: int,
+    scales: dict[tuple[date, date], float] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Estimate rows, reported rows and contract-valid consensus snapshots for one company.
 
     Snapshots are written only for releases whose 8-K agrees with the provider's date and time.
+    `scales` gives each quarter's later split factor (see `split_scales`), which puts SEC GAAP
+    EPS on the provider's split-restated basis before comparing. Without it, no comparison.
     """
     common = {"company": issuer.company, "ticker": issuer.ticker, "preliminary": True}
     listed = reports(earn.body)
@@ -95,6 +132,8 @@ def normalize(
         quarter, problem = period(r.label_end, known)
         released = release(r, accepted, buffer_minutes)
         gaap = quarter.eps_diluted if quarter else None
+        scale = (scales or {}).get((quarter.start, quarter.end)) if quarter else None
+        equal, problem_gaap = gaap_equality(r.reported_eps, gaap, scale)
         rep_rows.append(
             common
             | {
@@ -106,13 +145,19 @@ def normalize(
                 "period_end": str(quarter.end) if quarter else None,
                 "sec_eps_diluted_gaap": gaap,
                 "sec_accession": quarter.accession if quarter else None,
-                "eps_equals_gaap": None
-                if gaap is None or r.reported_eps is None
-                else abs(gaap - r.reported_eps) < 0.005,
+                "eps_split_scale": scale,
+                "eps_equals_gaap": equal,
             }
             | r.model_dump(mode="json", exclude={"flags"})
             | released.model_dump(mode="json", exclude={"flags"})
-            | {"flags": [*r.flags, *released.flags, *([problem] if problem else [])]}
+            | {
+                "flags": [
+                    *r.flags,
+                    *released.flags,
+                    *([problem] if problem else []),
+                    *([problem_gaap] if problem_gaap else []),
+                ]
+            }
         )
     for e in estimates(est.body):
         quarter, problem = period(e.label_end, known)
@@ -168,6 +213,11 @@ def main() -> None:
     parser.add_argument("--pause", type=float, default=15, help="seconds between requests")
     parser.add_argument("--buffer-minutes", type=int, default=5)
     parser.add_argument("--offline", action="store_true", help="rebuild outputs from the cache")
+    parser.add_argument(
+        "--sec-financials",
+        type=Path,
+        help="sec_financials output whose split bases put SEC GAAP EPS on the provider's basis",
+    )
     parser.add_argument("--retry-failed", action="store_true", help="retry rejected symbols")
     args = parser.parse_args()
     issuers = TypeAdapter(list[Issuer]).validate_json(args.issuers.read_bytes())
@@ -187,6 +237,10 @@ def main() -> None:
     failed_path.write_text(json.dumps(failed, indent=1))
 
     sec = wayback.Client(args.sec_cache, seconds=3600, pause=1)
+    scales: dict[str, dict[tuple[date, date], float]] = {}
+    if args.sec_financials:
+        lines = (args.sec_financials / "quarterly_financials.jsonl").read_text().splitlines()
+        scales = split_scales(Financial.model_validate_json(line) for line in lines if line)
     est_all, rep_all, snap_all = [], [], []
     done, empty, errors = [], [], {}
     counts: dict[str, dict[str, int]] = {}
@@ -199,7 +253,15 @@ def main() -> None:
             continue
         try:
             accepted, known = sec_context(sec, issuer.cik)
-            e, r, s = normalize(issuer, est, earn, accepted, known, args.buffer_minutes)
+            e, r, s = normalize(
+                issuer,
+                est,
+                earn,
+                accepted,
+                known,
+                args.buffer_minutes,
+                scales.get(issuer.company) if args.sec_financials else None,
+            )
         except (HTTPError, URLError, TimeoutError, wayback.Stopped, ValueError, KeyError) as error:
             errors[issuer.ticker] = f"{type(error).__name__}: {error}"
             continue
