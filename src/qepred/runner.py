@@ -27,9 +27,13 @@ from .evaluate import (
     summary,
     volatility,
 )
+from .extract import ExtractCache, open_cache
+from .extract import attach as attach_signals
+from .extract_models import fit_extract_models
 from .financials import TARGETS, Target
 from .llmforecast import fit_language_models
-from .llmprompt import ScoreCache, attach
+from .llmprompt import ScoreCache
+from .llmprompt import attach as attach_forecasts
 from .matrix import MODELS
 from .models import Baseline, Model, baseline, fit, outcomes
 from .return_projection import StageOne, fit_projection_models, news_starts, stage_one
@@ -52,6 +56,7 @@ def freeze(
     projection: tuple[StageOne, dict[Key, datetime]] | None = None,
     *,
     language: bool = False,
+    extract: bool = False,
 ) -> Experiment:
     reference = {t: baseline(outcomes(train, t)) for t in TARGETS}
     models = {name: fit(name, train, valid, config) for name in MODELS}
@@ -66,6 +71,10 @@ def freeze(
         # Zero-shot language-model scores already attached to the rows (`llmprompt`).
         for name, scored in fit_language_models(train, valid, config).items():
             baselines[name] = {**scored}
+    if extract:
+        # Language-model signal shares already attached to the rows (`extract`).
+        for name, signals in fit_extract_models(train, valid, config).items():
+            baselines[name] = {**signals}
     vols = [v for r in train if (v := volatility(r)) is not None]
     fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:
@@ -136,9 +145,11 @@ def run(
     cache: Path = Path("data/embeddings.sqlite"),
     final: bool = False,
     forecast_cache: Path | None = None,
+    extract_cache: Path | None = None,
 ) -> None:
     config = Design.model_validate_json(design.read_bytes())
     db = Archive(archive)
+    signals: ExtractCache | None = open_cache(extract_cache) if extract_cache else None
     output.mkdir(parents=True, exist_ok=False)
     cache.parent.mkdir(parents=True, exist_ok=True)
     args = ["uv", "run", "--locked"]
@@ -165,23 +176,38 @@ def run(
         if forecast_cache and not forecast_cache.is_file():
             raise FileNotFoundError(f"forecast cache {forecast_cache} does not exist")
         forecasts = ScoreCache(forecast_cache) if forecast_cache else None
-        extra = (forecasts.model,) if forecasts else ()
+        if signals:
+            args += ["--extract-cache", str(signals.path)]
+        extra = ((forecasts.model,) if forecasts else ()) + ((signals.model,) if signals else ())
         info = manifest(db, encoder, config, shlex.join(args), final)
         if forecasts:
             assert forecast_cache is not None
             info["forecast_cache"] = forecasts.summary() | {"sha256": checksum(forecast_cache)}
+        if signals:
+            info["extract"] = signals.manifest() | {"method": signals.description}
+        if extra:
             info["text_models_training_data_end"] = max(
-                encoder.info.training_data_end, forecasts.model.training_data_end
+                [encoder.info.training_data_end, *(m.training_data_end for m in extra)]
             ).isoformat()
         write(output / "manifest.json", info)
         data = build(db, encoder, config, models=extra)
         save_cohort(output, data)
         train, valid = data.rows["train"], data.rows["validation"]
         if forecasts:
-            attach(db, encoder, train + valid, forecasts)
+            attach_forecasts(db, encoder, train + valid, forecasts)
+        if signals:
+            attach_signals(db, train + valid, signals, encoder.info, config)
         # The article-return projection reads only pre-validation articles and prices.
         projection = (stage_one(db, encoder, config), news_starts(db, train))
-        fitted = freeze(output, train, valid, config, projection, language=forecasts is not None)
+        fitted = freeze(
+            output,
+            train,
+            valid,
+            config,
+            projection,
+            language=forecasts is not None,
+            extract=signals is not None,
+        )
         full = fitted.models["full"]["eps"]
         for split, rows in data.rows.items():
             save_features(output / split, rows, full)
@@ -194,7 +220,9 @@ def run(
             save_cohort(folder, holdout)
             test = holdout.rows["test"]
             if forecasts:
-                attach(db, encoder, test, forecasts)
+                attach_forecasts(db, encoder, test, forecasts)
+            if signals:
+                attach_signals(db, test, signals, encoder.info, config)
             save_features(folder / "test", test, full)
             evaluate(folder / "test", fitted, test, config)
     write(

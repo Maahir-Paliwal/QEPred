@@ -672,6 +672,13 @@ class External(Protocol):
     def describe(self, config: Design) -> dict[str, object]: ...
 
 
+@runtime_checkable
+class Imputed(Protocol):
+    """A reference model that counts inputs it imputes outside training."""
+
+    def unseen(self, rows: list[Observation]) -> int: ...
+
+
 type Reference = (
     ConstantShift | FirmBias | LinearModel | SentimentModel | Reported | Analogue | External
 )
@@ -741,7 +748,7 @@ def imputations(
         found = {
             t: m.unseen(rows)
             for t, m in pair.items()
-            if isinstance(m, LinearModel | SentimentModel)
+            if isinstance(m, (LinearModel, SentimentModel, Imputed))
         }
         if found:
             counts[name] = found

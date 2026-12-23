@@ -16,6 +16,9 @@ def main() -> None:
     )
     parser.add_argument("--cache", type=Path, default=Path("data/embeddings.sqlite"))
     parser.add_argument(
+        "--extract-cache", type=Path, help="signal cache from qepred.extract_scoring"
+    )
+    parser.add_argument(
         "--final", action="store_true", help="evaluate holdout after freezing all choices"
     )
     parser.add_argument(
@@ -32,6 +35,7 @@ def main() -> None:
         cache=args.cache,
         final=args.final,
         forecast_cache=args.forecast_cache,
+        extract_cache=args.extract_cache,
     )
     print(f"Completed {args.output} ({'including holdout' if args.final else 'development only'})")
 

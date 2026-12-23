@@ -247,10 +247,21 @@ COMPARISONS = (
     ("llm_no_news", "llm_firm"),
     ("llm_no_early", "llm_firm"),
     ("llm_firm", "full"),
+    # Extracted news signals (docs/news/news-llm-extract.md), fitted with --extract-cache.
+    ("firm_bias", "extract_signals"),
+    ("median_shift", "extract_signals"),
+    ("firm_bias", "extract_full"),
+    ("median_shift", "extract_full"),
+    ("linear_fundamentals", "extract_full"),
+    ("extract_no_early", "extract_full"),
+    ("extract_full", "full"),
 )
 # Models that exist only with optional inputs; comparisons that need them are skipped
 # when they are absent. Any other missing model is an error.
-OPTIONAL = frozenset({"llm_zero_shot", "llm_firm", "llm_no_news", "llm_no_early"})
+OPTIONAL = frozenset(
+    {"llm_zero_shot", "llm_firm", "llm_no_news", "llm_no_early"}
+    | {"extract_signals", "extract_full", "extract_no_early"}
+)
 # Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
 PROBABILISTIC = (
     ("median_shift", "full"),

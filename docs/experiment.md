@@ -149,6 +149,7 @@ test if a person has already inspected that period.
 | `analog_news`, `analog_no_early`, `analog_fundamentals` | `firm_bias` plus the mean residual of the k most similar training events of other firms, by firm-demeaned, whitened news pools (all windows, or the reclustered middle and late windows) or by fundamentals and surprise history ([analogues](news/news-analogues.md)). |
 | `llm_zero_shot` | Only with `--forecast-cache`. A zero-shot GPT-2 XL score, log P(beat) − log P(miss) given consensus, last quarter's surprise and the event's headlines, mapped to the surprise by unpenalized q10/q50/q90 regression on training rows; Platt-scaled score as beat probability ([method](news/news-llm-forecast.md)). |
 | `llm_firm`, `llm_no_news`, `llm_no_early` | As `llm_zero_shot` with the firm four-quarter mean surprise as a second input and a logistic beat classifier, using the full prompt, the prompt without headlines, or middle and late headlines only. |
+| `extract_signals`, `extract_full`, `extract_no_early` | Optional, with `--extract-cache`. L1 linear quantile and logistic regressions (the `linear_*` machinery) on language-model signal shares per window: the firm four-quarter mean surprise plus all-window signals, the `linear_fundamentals` inputs plus all-window signals, or the same with reclustered middle and late signals ([news-llm-extract](news/news-llm-extract.md)). |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each
