@@ -4,11 +4,14 @@ Workstream 5 of 5 for the news models. Branch `news-analogues`. Code in
 [`analogues.py`](../../src/qepred/analogues.py), tests in
 [`test_analogues.py`](../../tests/test_analogues.py).
 
-**Result on 2024 validation: negative.** All three analogue models are worse than
-`firm_bias` and `median_shift` for both targets, and the news analogues are no better
-than the fundamentals control. A training-only, leave-firm-out check shows the same
-thing, so this is not a validation-sample accident. Validation has 78 events and has
-been used many times, so these numbers are development diagnostics only.
+**Result on 2024 validation: still negative after the round-2 fix.** Round 1 voted
+raw residuals, and EPS residuals in USD per share are not comparable across firms. That
+was a units bug. Round 2, designed *after* seeing the round-1 validation results at the
+PM's request, votes in firm-relative units with clipped residuals. The analogue models
+are now much less bad, but none beats `firm_bias` for either target. On training rows,
+scored leave-firm-out, the news analogues are about level with the base for EPS and
+worse for revenue. Validation has 78 events and has been used many times, so these
+numbers are development diagnostics only.
 
 ## Research and the choice made
 
@@ -75,13 +78,24 @@ not changed.
 - **Target.** The residual r = surprise − `firm_bias` point, so the analogue adds to firm
   bias. The base is the frozen, validation-selected `firm_bias` model; without a previous
   surprise it would fall back to the training-median surprise (no event needed it).
-- **Point.** base + Σ wⱼ rⱼ over the k most similar neighbours (fewer if fewer are
-  eligible; the base alone if none are). Weights are uniform or softmax(cosine / τ).
-  Similar neighbours are ordered by cosine with a stable sort over the pool's time order.
-- **Quantiles.** q10 and q90 = point + ½ · (q10, q90 of the neighbours' residuals around
-  their weighted mean) + ½ · (q10, q90 of the training leave-firm-out residuals of the
-  analogue point). The weight ½ (`SHRINK`) is fixed. Crossed bounds are clamped by
-  `baselines.bounded`.
+- **Firm-relative units (round 2).** Each training residual is divided by its firm's
+  scale: sₑ = max(median |r| over the firm's training events with a cutoff *and* a
+  public label strictly before event e's cutoff, floor). The floor is $0.02 for EPS and
+  0.002 for revenue (`SCALE_FLOORS`). With fewer than 2 such events the pooled training
+  median |r| is used ($0.097 EPS, 0.021 revenue). A query uses its own firm's scale under
+  the same rule, from training events only, so validation and test queries use all of
+  the firm's training events. These are the firm-mean rules applied to scale.
+- **Clipping (round 2).** The normalised residuals rₑ / sₑ are clipped to their training
+  5th and 95th percentiles (`CLIP`), fixed once on training rows.
+- **Point.** base + s_query · Σ wⱼ ñⱼ, where ñⱼ are the k most similar neighbours'
+  clipped normalised residuals (fewer if fewer are eligible; the base alone if none are).
+  Weights are uniform or softmax(cosine / τ). Similar neighbours are ordered by cosine
+  with a stable sort over the pool's time order. The weighted median of ñⱼ is reported
+  in `selection.json` as a diagnostic only; it is not a grid option.
+- **Quantiles.** q10 and q90 = point + s_query · [½ · (q10, q90 of the neighbours' ñⱼ
+  around their weighted mean) + ½ · (q10, q90 of the training leave-firm-out residuals
+  of the analogue point, each divided by its own sₑ)]. The weight ½ (`SHRINK`) is fixed.
+  Crossed bounds are clamped by `baselines.bounded`.
 - **Beat probability.** (n_eff · f + 10 · p₀) / (n_eff + 10), where f is the weighted
   share of neighbours with a positive surprise, n_eff = 1 / Σ wⱼ² and p₀ is the training
   beat rate. The prior strength 10 (`BEAT_STRENGTH`) is fixed; no validation calibration.
@@ -100,7 +114,8 @@ not changed.
 
 24 candidates per model and target, chosen by validation MAE of the point. Ties go to
 larger k, then uniform weights (then larger τ), then smaller d. Fixed constants:
-`MIN_HISTORY = 2`, `SHRINK = 0.5`, `BEAT_STRENGTH = 10`.
+`MIN_HISTORY = 2`, `SHRINK = 0.5`, `BEAT_STRENGTH = 10`; from round 2, `SCALE_FLOORS`
+($0.02, 0.002) and `CLIP` (5th, 95th percentiles). The grids are unchanged between rounds.
 
 ### Diagnostic variant
 
@@ -116,6 +131,9 @@ not a registered model.
 - Firm means use only the firm's training events with an earlier cutoff (test). Their
   news windows end at their own cutoffs, so all of their text was public.
 - Neighbours carry labels public before the query cutoff, from other firms (test).
+- Residual scales use only the firm's training events with an earlier cutoff and a label
+  public before the event's cutoff, with a pooled fallback and a floor (test). The clip
+  levels are fixed on training rows.
 - PCA, preprocessing, residuals, residual quantiles and the beat rate are fitted on
   training rows. Changing validation features and labels leaves them unchanged (test);
   validation only selects (d, k, τ).
@@ -126,9 +144,94 @@ not a registered model.
   then used as a training-row feature. The training leave-firm-out scoring above plays
   that role for the residual quantiles.
 
-## Validation results (2024, 78 events, 25 firms)
+## Round 2 results: firm-relative, clipped votes (current code)
 
-Development run at commit `79a42f1`, design `data/designs/v0_final.json`.
+The PM requested this round after reviewing round 1. It was designed after the round-1
+validation results had been seen, so its validation numbers are more optimistic still.
+Development run at commit `98b8bb8`, design `data/designs/v0_final.json`.
+
+### Chosen settings
+
+| Model | Target | d | k | τ | grid edge |
+|---|---|---:|---:|---|---|
+| `analog_news` | EPS | 32 | 40 | uniform | d, k |
+| `analog_news` | revenue | 16 | 40 | uniform | d, k |
+| `analog_no_early` | EPS | 16 | 40 | uniform | d, k |
+| `analog_no_early` | revenue | 16 | 40 | uniform | d, k |
+| `analog_fundamentals` | EPS | 16 | 40 | 0.1 | d, k, τ |
+| `analog_fundamentals` | revenue | 32 | 40 | uniform | d, k |
+
+Every model now picks k = 40, the widest average and the closest the grid gets to adding
+nothing.
+The within-firm diagnostic, also in firm-relative units, gives validation EPS MAE 0.291
+and revenue 0.0281. Neighbour mixes barely change from round 1 (training: 14% share the
+query's sector against 12% expected, and 13% its calendar quarter against 4%).
+
+### Training (leave-firm-out) next to validation
+
+Training rows are scored leave-firm-out (the row, its firm and unpublished labels are
+excluded) and use no validation data. "Median" is the weighted-median diagnostic at the
+same setting.
+
+| Model | Target | Train base | Train mean vote | Train median vote | Valid base | Valid model | Valid median vote |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `analog_news` | EPS | 0.4778 | 0.4758 | 0.4748 | 0.1340 | 0.2174 | 0.1982 |
+| `analog_no_early` | EPS | 0.4778 | 0.4739 | 0.4698 | 0.1340 | 0.1675 | 0.1503 |
+| `analog_fundamentals` | EPS | 0.4778 | 0.4608 | 0.4929 | 0.1340 | 0.1428 | 0.1602 |
+| `analog_news` | revenue | 0.03255 | 0.03365 | 0.03400 | 0.02206 | 0.02516 | 0.02363 |
+| `analog_no_early` | revenue | 0.03255 | 0.03359 | 0.03384 | 0.02206 | 0.02436 | 0.02272 |
+| `analog_fundamentals` | revenue | 0.03255 | 0.03383 | 0.03410 | 0.02206 | 0.02402 | 0.02302 |
+
+On training the EPS news votes improve on the base by 0.4–0.8% and the fundamentals
+vote by 3.6%. Every revenue vote is worse than the base on training too. In round 1 the
+training mean vote for `analog_news` EPS was 0.705, so the units fix holds outside
+validation. It removes the damage but finds no news signal.
+
+### Validation accuracy
+
+| Model | EPS MAE | Revenue MAE | EPS Brier / AUC | Revenue Brier / AUC | EPS / revenue 80% coverage |
+|---|---:|---:|---|---|---|
+| `median_shift` | 0.1449 | 0.02206 | 0.1147 / 0.50 | 0.2025 / 0.50 | 0.91 / 0.90 |
+| `firm_bias` | 0.1340 | 0.02206 | 0.1178 / 0.52 | 0.1983 / 0.62 | 0.92 / 0.90 |
+| `full` | 0.1440 | 0.02230 | 0.1095 / 0.65 | 0.2025 / 0.50 | 0.90 / 0.86 |
+| `analog_news` | 0.2174 | 0.02516 | 0.1147 / 0.49 | 0.1967 / 0.64 | 0.86 / 0.85 |
+| `analog_no_early` | 0.1675 | 0.02436 | 0.1183 / 0.50 | 0.1980 / 0.62 | 0.85 / 0.83 |
+| `analog_fundamentals` | 0.1428 | 0.02402 | 0.1195 / 0.41 | 0.2069 / 0.43 | 0.87 / 0.90 |
+
+### Validation paired MAE gains (positive favours the candidate; company-clustered 95%)
+
+| Candidate vs base | EPS gain [95%] | firms improved | Revenue gain [95%] | firms improved |
+|---|---|---:|---|---:|
+| `analog_news` vs `firm_bias` | −0.0834 [−0.196, −0.008] | 7/25 | −0.00309 [−0.00455, −0.00154] | 7/25 |
+| `analog_news` vs `median_shift` | −0.0725 [−0.189, +0.013] | 13/25 | −0.00309 [−0.00455, −0.00154] | 7/25 |
+| `analog_news` vs `analog_fundamentals` | −0.0746 [−0.186, +0.005] | 10/25 | −0.00114 [−0.00315, +0.00077] | 12/25 |
+| `analog_news` vs `analog_no_early` | −0.0499 [−0.142, +0.011] | 12/25 | −0.00080 [−0.00169, −0.00001] | 10/25 |
+| `full` vs `analog_news` | +0.0734 [−0.012, +0.190] | 15/25 | +0.00285 [+0.00032, +0.00551] | 17/25 |
+
+Paired Brier, `analog_news` vs `firm_bias`: EPS +0.0031 [−0.011, +0.019], revenue +0.0015
+[−0.010, +0.013]. Pinball: EPS −0.036 [−0.100, +0.006], revenue −0.0007
+[−0.0015, −0.0001].
+
+### What remains: stock splits contaminate the scale
+
+The fix works for the firms the PM flagged. Intel's scale is now $0.135 and Microsoft's
+$0.128, and their large offsets are gone. The largest remaining EPS offsets over
+`firm_bias` are Alphabet (+$1.62, +$1.27, +$1.19) and Amazon (+$1.47). Both split 20:1
+in 2022, and EPS labels are on each quarter's as-filed share basis. Their training scales
+($2.58 and $2.46) therefore come mostly from pre-split surprises of $2–22, while their
+2024 surprises are in post-split cents. Excluding these two firms (72 events, a
+diagnostic only), validation EPS MAE is 0.1477 for `analog_news` against 0.1356 for
+`firm_bias`, and revenue, which has no split issue, is 0.02638 against 0.02326. So the
+split problem explains most of the remaining EPS gap, but removing it would still not
+produce a gain. A split-aware scale would rescale earlier residuals to the query's split
+basis with the `:x<factor>` ratio in `basis.split_basis`. It was not implemented: it
+needs care about when a split becomes known, and this round was limited to the PM's
+specification.
+
+## Round 1 results: raw residual votes (superseded)
+
+Development run at commit `79a42f1`, design `data/designs/v0_final.json`. The vote averaged raw
+residuals (USD per share for EPS), unclipped.
 
 ### Chosen settings
 
@@ -172,7 +275,7 @@ Paired Brier gains of `analog_news` over `firm_bias` and `median_shift` are with
 [−0.017, +0.013] and +0.0028 [−0.015, +0.018]). Pinball loss is worse: EPS −0.033
 [−0.053, −0.012] against `firm_bias`.
 
-### Why it fails
+### Why round 1 failed
 
 - **No neighbour signal on training either.** Leave-firm-out on training rows (no
   validation data), at the chosen settings, EPS MAE is 0.705 for `analog_news` against
@@ -229,10 +332,11 @@ firm's surprise beyond its own history.
 
 ## Determinism and identity
 
-The run and its repeat (`artifacts/news-analogues-dev`, `...-dev-repeat`) give
-byte-identical `model_predictions.jsonl` rows for the three analogue models. All 20
-existing models' rows in `validation/model_predictions.jsonl` are byte-identical to the
-reference run `artifacts/v0-freeze-2026-12-23`.
+For each round, the run and its repeat give byte-identical `model_predictions.jsonl`
+rows for the three analogue models: round 1 in `artifacts/news-analogues-dev` and
+`...-dev-repeat`, round 2 in `artifacts/news-analogues-dev2` and `...-dev2-repeat`. In
+both rounds all 20 existing models' rows in `validation/model_predictions.jsonl` are
+byte-identical to the reference run `artifacts/v0-freeze-2026-12-23`.
 
 ## Limitations
 
@@ -243,8 +347,9 @@ reference run `artifacts/v0-freeze-2026-12-23`.
   demeaned vector of a quarter is mostly "which stories happened to be in the news".
 - Demeaning uses at least two earlier training events. Early-sample firm means are
   noisy, and the first two events of each firm cannot be neighbours.
-- The vote uses a mean, as specified, which is not robust to heavy-tailed residuals.
-  A median vote helped on training but still did not beat the base; it was not added to
-  avoid a post-hoc model.
+- Round 2 was designed after seeing validation. Its clipped mean vote, scale floors and
+  clip levels are post-hoc choices made at the PM's request.
+- The residual scale ignores stock splits, so Alphabet and Amazon get pre-split scales
+  in 2024 (see round 2).
 - Validation has been used heavily; all numbers above are optimistic development
   diagnostics, and the test period remains sealed.
