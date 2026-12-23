@@ -27,6 +27,9 @@ BASELINES = {
     "sentiment_all",
     "sentiment_no_early",
     "sentiment_decay",
+    "proj_signals",
+    "proj_full",
+    "proj_no_early",
 }
 
 
@@ -61,6 +64,7 @@ def test_frozen_holdout_and_exports(tmp_path, monkeypatch):
     assert selection["baselines"]["firm_bias"]["eps"]["kind"] == "firm_bias"
     assert "lambda" in selection["baselines"]["sentiment_decay"]["eps"]["trials"][0]
     assert "q50" in selection["baselines"]["linear_full"]["revenue"]["group_abs_sums"]
+    assert selection["baselines"]["proj_full"]["eps"]["kind"] == "return_projection"
     for name in ("metrics.json", "model_predictions.jsonl"):
         assert checksum(dev / "validation" / name) == checksum(final / "validation" / name)
     test = final / "holdout" / "test"
@@ -70,6 +74,7 @@ def test_frozen_holdout_and_exports(tmp_path, monkeypatch):
     assert read(test / "metrics.json")["eps"]["full"]["megacap"]["n"] == 4
     assert "early" in read(test / "importance.json")["full/eps"]["q50"]
     assert "full vs no_early" in (test / "report.md").read_text()
+    assert "proj_full vs linear_fundamentals" in (test / "report.md").read_text()
     assert (test / "reliability.png").stat().st_size > 1000
     rows = [
         json.loads(line) for line in (test / "model_predictions.jsonl").read_text().splitlines()

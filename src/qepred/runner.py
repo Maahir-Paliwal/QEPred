@@ -5,12 +5,14 @@ import shlex
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from statistics import median
 
 from .archive import Archive
 from .artifacts import lines, manifest, predictions, save_cohort, save_features, write
 from .baselines import Reference, describe, fit_baselines, imputations
+from .contracts import Key
 from .dataset import Design, Observation, build
 from .encoding import Encoder, checksum
 from .evaluate import (
@@ -27,6 +29,7 @@ from .evaluate import (
 from .financials import TARGETS, Target
 from .matrix import MODELS
 from .models import Baseline, Model, baseline, fit, outcomes
+from .return_projection import StageOne, fit_projection_models, news_starts, stage_one
 
 
 @dataclass
@@ -38,11 +41,18 @@ class Experiment:
 
 
 def freeze(
-    folder: Path, train: list[Observation], valid: list[Observation], config: Design
+    folder: Path,
+    train: list[Observation],
+    valid: list[Observation],
+    config: Design,
+    projection: tuple[StageOne, dict[Key, datetime]] | None = None,
 ) -> Experiment:
     reference = {t: baseline(outcomes(train, t)) for t in TARGETS}
     models = {name: fit(name, train, valid, config) for name in MODELS}
     baselines = fit_baselines(train, valid, config)
+    if projection is not None:
+        stage, starts = projection
+        baselines |= fit_projection_models(stage, train, valid, config, starts)
     vols = [v for r in train if (v := volatility(r)) is not None]
     fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:
@@ -140,7 +150,9 @@ def run(
         data = build(db, encoder, config)
         save_cohort(output, data)
         train, valid = data.rows["train"], data.rows["validation"]
-        fitted = freeze(output, train, valid, config)
+        # The article-return projection reads only pre-validation articles and prices.
+        projection = (stage_one(db, encoder, config), news_starts(db, train))
+        fitted = freeze(output, train, valid, config, projection)
         full = fitted.models["full"]["eps"]
         for split, rows in data.rows.items():
             save_features(output / split, rows, full)

@@ -216,6 +216,12 @@ COMPARISONS = (
     ("linear_full", "full"),
     ("firm_bias", "sentiment_all"),
     ("sentiment_all", "full"),
+    # Weak supervision from article returns (docs/news/news-return-projection.md).
+    ("firm_bias", "proj_signals"),
+    ("median_shift", "proj_signals"),
+    ("linear_fundamentals", "proj_full"),
+    ("proj_no_early", "proj_full"),
+    ("proj_full", "full"),
 )
 # Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
 PROBABILISTIC = (
