@@ -234,7 +234,10 @@ def test_streamed_ridge_matches_direct_fit(synthetic):
     np.testing.assert_allclose(fit.mean_x, mx)
     assert fit.mean_r == pytest.approx(mr)
     assert fit.years == (2018, 2020, 2021) and fit.n == keep.sum()
-    np.testing.assert_allclose(fit.score(x[:3]), mr + (x[:3] - mx) @ w)
+    np.testing.assert_allclose(fit.score(x[:3]), (x[:3] - mx) @ w)
+    origin = np.full(5, 3.0)
+    moved = stage.fit(frozenset({2019}), origin)
+    np.testing.assert_allclose(moved.score(x[:3]), (x[:3] - origin) @ w)
 
 
 def test_cross_validation_is_leave_one_year_out(synthetic):
@@ -306,6 +309,9 @@ def test_training_rows_are_cross_fitted_without_their_own_years(synthetic):
     assert set(projection.folds) == {(2019, 2020), (2020,)}
     assert projection.full.years == (2018, 2019, 2020, 2021)
     np.testing.assert_array_equal(chosen[0].weights, stage.fit(frozenset({2019, 2020})).weights)
+    for fold in projection.folds.values():
+        np.testing.assert_array_equal(fold.origin, projection.full.mean_x)
+    np.testing.assert_array_equal(projection.full.origin, projection.full.mean_x)
     assert not np.allclose(chosen[0].weights, projection.full.weights)
 
 

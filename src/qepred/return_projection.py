@@ -248,7 +248,13 @@ def accumulate(
 
 @dataclass
 class Ridge:
-    """Projected score = mean_r + weights · (vector - mean_x), the predicted article return."""
+    """A fitted direction. The score is weights · (vector - origin).
+
+    The fit's own intercept (mean_r) and centring (mean_x) are kept for the record, but
+    scores leave out the intercept and use a common origin, the full pre-validation mean
+    vector, for every fold. Otherwise each fold's average return over its years, which is
+    not news, would shift the cross-fitted training scores by year.
+    """
 
     years: tuple[int, ...]
     alpha: float
@@ -257,9 +263,10 @@ class Ridge:
     mean_r: float
     weights: Array
     n: int
+    origin: Array
 
     def score(self, vectors: Array) -> Array:
-        return np.asarray(self.mean_r + (vectors - self.mean_x) @ self.weights, dtype=float)
+        return np.asarray((vectors - self.origin) @ self.weights, dtype=float)
 
     def summary(self) -> dict[str, object]:
         return dict(
@@ -323,11 +330,16 @@ class StageOne:
     cv: list[dict[str, float]]
     report: dict[str, object]
 
-    def fit(self, excluded: frozenset[int] = frozenset()) -> Ridge:
+    def fit(self, excluded: frozenset[int] = frozenset(), origin: Array | None = None) -> Ridge:
+        """Fit without the excluded years; scores are measured from `origin` (default: the
+        fit's own mean vector)."""
         years = tuple(y for y in sorted(self.moments) if y not in excluded)
         mx, mr, w, penalty = solve(total(self.moments, years), self.alpha)
         n = sum(self.moments[y].n for y in years)
-        return Ridge(years, self.alpha, penalty, self.shift + mx, mr, w, n)
+        mean_x = self.shift + mx
+        return Ridge(
+            years, self.alpha, penalty, mean_x, mr, w, n, mean_x if origin is None else origin
+        )
 
 
 def cross_validate(
@@ -375,6 +387,7 @@ def cross_validate(
         reference = sum(held[y]["sse"] for y in chosen)
         return dict(
             n=n,
+            projection_std=float(np.sqrt(max(0.0, part["yy"] / n - (part["y"] / n) ** 2))),
             projection_return_correlation=correlation(n, part["y"], part["yy"], r, rr, part["yr"]),
             sentiment_return_correlation=correlation(n, s, ss, r, rr, sr),
             projection_sentiment_correlation=correlation(
@@ -455,15 +468,19 @@ def news_starts(db: Archive, rows: list[Observation]) -> dict[Key, datetime]:
 def build_projection(
     stage: StageOne, train: list[Observation], starts: dict[Key, datetime]
 ) -> tuple[Projection, list[Ridge]]:
-    """The full fit, plus one fit per training-row year set that excludes those years."""
+    """The full fit, plus one fit per training-row year set that excludes those years.
+
+    Every fit scores from the full fit's mean vector, an unsupervised input statistic.
+    """
+    full = stage.fit()
     folds: dict[tuple[int, ...], Ridge] = {}
     chosen = []
     for r in train:
         years = news_years(starts[r.event.key], r.at)
         if years not in folds:
-            folds[years] = stage.fit(frozenset(years))
+            folds[years] = stage.fit(frozenset(years), full.origin)
         chosen.append(folds[years])
-    projection = Projection(stage.fit(), dict(sorted(folds.items())), stage.report)
+    projection = Projection(full, dict(sorted(folds.items())), stage.report)
     return projection, chosen
 
 
