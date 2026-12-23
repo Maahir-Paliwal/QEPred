@@ -1,6 +1,6 @@
 """Point, distributional and paired out-of-sample comparisons."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +14,8 @@ from .models import Forecast, Model, margins, matrix, outcomes, predict
 type Results = dict[str, dict[Target, Forecast]]
 type Report = dict[str, object]
 type Scores = dict[Target, dict[str, dict[str, Report]]]
+type Loss = Callable[[Array, Forecast], Array]
+type Pairs = Sequence[tuple[str, str]]
 
 
 def pinball(y: Array, q: Array, alpha: float) -> float:
@@ -199,19 +201,67 @@ COMPARISONS = (
     ("no_early", "full"),
     ("early", "full"),
     ("late", "full"),
+    # Reference baselines (docs/baselines.md §8). The first four are primary.
+    ("median_shift", "full"),
+    ("linear_fundamentals", "linear_full"),
+    ("linear_no_early", "linear_full"),
+    ("sentiment_no_early", "sentiment_all"),
+    ("consensus", "median_shift"),
+    ("median_shift", "firm_bias"),
+    ("median_shift", "fundamentals"),
+    ("firm_bias", "fundamentals"),
+    ("firm_bias", "full"),
+    ("median_shift", "linear_fundamentals"),
+    ("linear_market_control", "linear_full"),
+    ("linear_full", "full"),
+    ("firm_bias", "sentiment_all"),
+    ("sentiment_all", "full"),
+)
+# Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
+PROBABILISTIC = (
+    ("median_shift", "full"),
+    ("linear_fundamentals", "linear_full"),
+    ("linear_no_early", "linear_full"),
+    ("sentiment_no_early", "sentiment_all"),
+    ("median_shift", "firm_bias"),
 )
 
 
-def comparisons(rows: list[Observation], results: Results, seed: int) -> Report:
+def absolute_error(y: Array, f: Forecast) -> Array:
+    return np.asarray(abs(y - f.point), dtype=float)
+
+
+def brier_loss(y: Array, f: Forecast) -> Array:
+    return np.asarray(((y > 0) - f.probability) ** 2, dtype=float)
+
+
+def quantile_loss(y: Array, f: Forecast) -> Array:
+    """Per-event pinball loss averaged over q10, q50 and q90."""
+    terms = [
+        np.maximum(alpha * (y - q), (alpha - 1) * (y - q))
+        for q, alpha in ((f.low, 0.1), (f.median, 0.5), (f.high, 0.9))
+    ]
+    return np.asarray(np.mean(terms, axis=0), dtype=float)
+
+
+def comparisons(
+    rows: list[Observation],
+    results: Results,
+    seed: int,
+    loss: Loss | None = None,
+    pairs: Pairs = COMPARISONS,
+) -> Report:
+    """Paired loss reductions (positive favors the candidate); absolute error by default."""
+    measure = loss or absolute_error
     gains: Report = {}
     for target in TARGETS:
         y = outcomes(rows, target)
-        for base, candidate in COMPARISONS:
-            diff = abs(y - results[base][target].point) - abs(y - results[candidate][target].point)
+        for base, candidate in pairs:
+            diff = measure(y, results[base][target]) - measure(y, results[candidate][target])
             order = np.argsort(abs(diff))
             trimmed = diff[order[: max(1, int(len(rows) * 0.99))]]
             gains[f"{target}/{candidate}_vs_{base}"] = dict(
-                mae_gain=float(diff.mean()),
+                **{"mae_gain" if loss is None else "mean_gain": float(diff.mean())},
                 trimmed_gain=float(trimmed.mean()),
                 year=clustered(diff, [str(r.at.year) for r in rows], seed),
                 company=clustered(diff, [r.event.company for r in rows], seed),
@@ -220,6 +270,33 @@ def comparisons(rows: list[Observation], results: Results, seed: int) -> Report:
                 ),
             )
     return gains
+
+
+def probabilistic(rows: list[Observation], results: Results, seed: int) -> Report:
+    return {
+        "brier": comparisons(rows, results, seed, brier_loss, PROBABILISTIC),
+        "pinball": comparisons(rows, results, seed, quantile_loss, PROBABILISTIC),
+    }
+
+
+def reference_gains(
+    data: dict[str, dict[str, Report]], number: Callable[[object], str]
+) -> list[str]:
+    """Every model's MAE gain over consensus and over the median shift (spec §12)."""
+    lines = [
+        "### MAE gains over consensus and the median shift",
+        "",
+        "A gain over consensus that does not survive against the median shift is a bias correction, not evidence of signal.",
+        "",
+        "| Model | vs consensus | vs median_shift |",
+        "|---|---:|---:|",
+    ]
+    consensus, shift = (data[ref]["all"]["mae"] for ref in ("consensus", "median_shift"))
+    for name, cohort in data.items():
+        mae = cohort["all"]["mae"]
+        assert isinstance(mae, float) and isinstance(consensus, float) and isinstance(shift, float)
+        lines.append(f"| {name} | {number(consensus - mae)} | {number(shift - mae)} |")
+    return [*lines, ""]
 
 
 def summary(scores: Scores, preliminary: bool, validation: bool) -> str:
@@ -283,11 +360,20 @@ def summary(scores: Scores, preliminary: bool, validation: bool) -> str:
                 changes.append(number(a - b))
             lines.append(f"| {candidate} vs {base} | " + " | ".join(changes) + " |")
         lines.append("")
+        if "median_shift" in data:
+            lines += reference_gains(data, number)
     lines += [
         "Consensus uses zero correction for point forecasts and training frequencies and quantiles for uncertainty.",
         "Review [firm and quarter comparisons](comparisons.json) for concentration and sensitivity to extremes.",
         "The market control holds the market inputs fixed when testing news. Early-news gains alone cannot establish recency bias.",
         "",
+    ]
+    if "median_shift" in scores[TARGETS[0]]:
+        lines += [
+            "Naive baselines (`median_shift`, `mean_shift`, `firm_bias`) take probabilities from training data. Learned classifiers are calibrated on validation, which flatters their validation Brier score and log loss. `mean_shift` is a diagnostic only.",
+            "",
+        ]
+    lines += [
         "![Reliability across probability bins](reliability.png)",
         "",
     ]

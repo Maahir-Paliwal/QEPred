@@ -18,6 +18,17 @@ type Split = Literal["train", "validation", "test"]
 SUBSETS = {"early": ("early",), "late": ("late",), "no_early": ("middle", "late")}
 
 
+def grid(
+    name: str, values: list[float], low: float, high: float | None, *, open_low: bool = False
+) -> None:
+    if values != sorted(set(values)):
+        raise ValueError(f"{name} must be strictly increasing")
+    if values[0] < low or (open_low and values[0] == low):
+        raise ValueError(f"{name} below {low}")
+    if high is not None and values[-1] > high:
+        raise ValueError(f"{name} above {high}")
+
+
 class Design(Record):
     train_start: Timestamp
     validation_start: Timestamp
@@ -30,6 +41,13 @@ class Design(Record):
     seed: int = Field(default=42, ge=0, le=2**31 - 1)
     rounds: int = Field(default=80, gt=0)
     depths: list[int] = Field(default=[2, 4], min_length=1)
+    # Reference-baseline grids, fixed before any validation result is seen.
+    shrinkage: list[float] = Field(default=[0.0, 0.25, 0.5, 0.75, 1.0], min_length=1)
+    persistence_weights: list[float] = Field(default=[0.0, 0.5, 1.0], min_length=1)
+    alphas: list[float] = Field(default=[0.003, 0.01, 0.03, 0.1, 0.3], min_length=1)
+    beat_alphas: list[float] = Field(default=[0.0003, 0.001, 0.003, 0.01, 0.03], min_length=1)
+    recency_lambdas: list[float] = Field(default=[0.0, 0.5, 1.0, 2.0], min_length=1)
+    beat_strengths: list[float] = Field(default=[0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 64.0], min_length=1)
 
     @model_validator(mode="after")
     def validate_design(self) -> Self:
@@ -37,6 +55,12 @@ class Design(Record):
             raise ValueError("unordered split boundaries")
         if any(d < 1 or d > 8 for d in self.depths):
             raise ValueError("depth outside 1–8")
+        grid("shrinkage", self.shrinkage, 0, 1)
+        grid("persistence_weights", self.persistence_weights, 0, 1)
+        grid("alphas", self.alphas, 0, None, open_low=True)
+        grid("beat_alphas", self.beat_alphas, 0, None, open_low=True)
+        grid("recency_lambdas", self.recency_lambdas, 0, None)
+        grid("beat_strengths", self.beat_strengths, 0, None, open_low=True)
         if not self.preliminary and (
             (self.validation_start - self.train_start).days < 3 * 365
             or (self.test_start - self.validation_start).days < 365
