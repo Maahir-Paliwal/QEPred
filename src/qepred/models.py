@@ -1,5 +1,6 @@
 """Per-target XGBoost quantiles, explicit beat classifiers and validation calibration."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -126,13 +127,17 @@ def select(
     y: Array,
     valid: Array,
     config: Design,
+    grid: Sequence[int] | None = None,
 ) -> Model:
+    """`grid` replaces the PCA sizes with other component counts, tried in its order."""
     if np.unique(y > 0).size < 2:
         raise ValueError(f"{target} training needs both beat classes")
     trials = []
     best = None
     dimensions = [d for d in DIMENSIONS if d <= pca.n_components_] if pca else [0]
-    if pca and not config.preliminary and len(dimensions) != len(DIMENSIONS):
+    if grid is not None:
+        dimensions = list(grid)
+    elif pca and not config.preliminary and len(dimensions) != len(DIMENSIONS):
         raise ValueError(f"{name}: insufficient training data for 16/32/64 comparison")
     for dimension in dimensions:
         values = training.select(dimension)

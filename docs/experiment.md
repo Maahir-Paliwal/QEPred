@@ -74,6 +74,7 @@ Optional settings and implementation choices follow.
 | `alphas` | [0.003, 0.01, 0.03, 0.1, 0.3] | L1 penalty for the `linear_*` quantile models. |
 | `beat_alphas` | [0.0003, 0.001, 0.003, 0.01, 0.03] | Per-observation L1 penalty for the `linear_*` beat classifiers. |
 | `recency_lambdas` | [0, 0.5, 1, 2] | `sentiment_decay` window weights (λ², λ, 1) for early, middle and late. |
+| `pls_components` | [1, 2, 3, 4, 6] | Supervised (PLS) news component counts for the `pls_*` models ([supervised pooling](news/news-supervised-pooling.md)). |
 
 Baseline grids must be strictly increasing. Fix them before any run and never widen
 them after seeing validation results.
@@ -133,6 +134,8 @@ test if a person has already inspected that period.
 | `firm_bias` | Training median plus κ times the departure of a recency-weighted firm surprise history from it. Training residual quantiles and a beta-binomial firm beat rate. |
 | `linear_fundamentals`, `linear_full`, `linear_market_control`, `linear_no_early` | The XGBoost model's inputs and training PCA, with L1 linear quantile regression and an L1 logistic beat classifier. |
 | `sentiment_all`, `sentiment_no_early`, `sentiment_decay` | Linear quantile and logistic regressions on the firm four-quarter mean surprise and a count-weighted mean sentiment over all windows, the reclustered middle and late windows, or recency weights chosen on validation. |
+| `pls_full`, `pls_no_early`, `pls_weighted` | `full` (or `no_early`) with PLS scores of the window pools in place of PCA components: one projection per target fitted on stacked training pools, cross-fitted by calendar year for training rows. `pls_weighted` uses fixed relevance-weighted pools ([supervised pooling](news/news-supervised-pooling.md)). |
+| `linear_pls_full` | `linear_full`'s learner on `pls_full`'s inputs and projection. |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each

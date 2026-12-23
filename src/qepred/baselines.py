@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 from sklearn.decomposition import PCA
@@ -409,11 +410,15 @@ def select_linear(
     y: Array,
     valid: Array,
     config: Design,
+    grid: Sequence[int] | None = None,
 ) -> LinearModel:
+    """`grid` replaces the PCA sizes with other component counts; ties go to fewer."""
     if np.unique(y > 0).size < 2:
         raise ValueError(f"{target} training needs both beat classes")
     dimensions = sorted(d for d in DIMENSIONS if d <= pca.n_components_) if pca else [0]
-    if pca and not config.preliminary and len(dimensions) != len(DIMENSIONS):
+    if grid is not None:
+        dimensions = sorted(grid)
+    elif pca and not config.preliminary and len(dimensions) != len(DIMENSIONS):
         raise ValueError(f"{name}: insufficient training data for 16/32/64 comparison")
     trials: list[dict[str, float]] = []
     candidates = []
@@ -642,7 +647,16 @@ def sentiment_report(model: SentimentModel, config: Design) -> dict[str, object]
     )
 
 
-type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel
+@runtime_checkable
+class Reported(Protocol):
+    """A model defined outside this module that reports its own selection details."""
+
+    def predict(self, rows: list[Observation]) -> Forecast: ...
+
+    def report(self, config: Design) -> dict[str, object]: ...
+
+
+type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel | Reported
 
 
 def fit_baselines(
@@ -682,6 +696,8 @@ def firm_report(model: FirmBias, config: Design) -> dict[str, object]:
 
 def describe(model: Reference, config: Design) -> dict[str, object]:
     """Selection details for `selection.json`."""
+    if isinstance(model, Reported):
+        return model.report(config)
     if isinstance(model, ConstantShift):
         return dict(
             kind="constant_shift",

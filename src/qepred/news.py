@@ -38,6 +38,13 @@ class Story:
 TEXT_ONLY = {False: 0.9, True: 0.95}
 WITH_EMBEDDING = {False: 0.65, True: 0.82}  # only with a calibrated embedding threshold
 WINDOW = timedelta(hours=48)
+# Relevance-weighted pools, stored beside the plain means under "<window>_weighted".
+# Fixed in advance and never fitted: FinBERT |sentiment| plus a floor, so a neutral
+# window still pools, with company-published sources (wire releases, 8-K items) tripled.
+WEIGHTED = "_weighted"
+OWN_SOURCES = frozenset({"prnewswire", "sec-8k"})
+OWN_WEIGHT = 3.0
+RELEVANCE_FLOOR = 0.05
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -135,6 +142,11 @@ def cluster(articles: list[Article], encoder: TextEncoder) -> list[Story]:
     return stories
 
 
+def relevance(story: Story) -> float:
+    factor = OWN_WEIGHT if story.article.source in OWN_SOURCES else 1.0
+    return factor * (abs(story.encoding.sentiment) + RELEVANCE_FLOOR)
+
+
 def articles_as_of(db: Archive, company: str, start: datetime, evidence: Evidence) -> list[Article]:
     at = evidence.at
     requests = [r for r in db.retrievals[company] if r.start == start and r.end == at]
@@ -182,6 +194,9 @@ def news_features(
         selected = [stories[i] for i in indices]
         if selected:
             pools[name] = np.mean(vectors[indices], axis=0).tolist()
+            if name != "quarter":
+                weights = np.array([relevance(s) for s in selected])
+                pools[name + WEIGHTED] = (weights @ vectors[indices] / weights.sum()).tolist()
         if name == "quarter":
             continue
         sentiments = [s.encoding.sentiment for s in selected]
