@@ -216,6 +216,12 @@ COMPARISONS = (
     ("linear_full", "full"),
     ("firm_bias", "sentiment_all"),
     ("sentiment_all", "full"),
+    # Extracted news signals (docs/news/news-llm-extract.md), fitted with --extract-cache.
+    ("firm_bias", "extract_signals"),
+    ("median_shift", "extract_signals"),
+    ("linear_fundamentals", "extract_full"),
+    ("extract_no_early", "extract_full"),
+    ("extract_full", "full"),
 )
 # Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
 PROBABILISTIC = (
@@ -244,6 +250,11 @@ def quantile_loss(y: Array, f: Forecast) -> Array:
     return np.asarray(np.mean(terms, axis=0), dtype=float)
 
 
+def fitted(pairs: Pairs, results: Results | dict[str, dict[str, Report]]) -> Pairs:
+    """Pairs whose models were both fitted; optional models need an external cache."""
+    return [(a, b) for a, b in pairs if a in results and b in results]
+
+
 def comparisons(
     rows: list[Observation],
     results: Results,
@@ -256,7 +267,7 @@ def comparisons(
     gains: Report = {}
     for target in TARGETS:
         y = outcomes(rows, target)
-        for base, candidate in pairs:
+        for base, candidate in fitted(pairs, results):
             diff = measure(y, results[base][target]) - measure(y, results[candidate][target])
             order = np.argsort(abs(diff))
             trimmed = diff[order[: max(1, int(len(rows) * 0.99))]]
@@ -352,7 +363,7 @@ def summary(scores: Scores, preliminary: bool, validation: bool) -> str:
             "| Comparison | All | " + " | ".join(y[5:] for y in years) + " |",
             "|---|" + "---:|" * (len(years) + 1),
         ]
-        for base, candidate in COMPARISONS:
+        for base, candidate in fitted(COMPARISONS, data):
             changes = []
             for k in ("all", *years):
                 a, b = data[base][k]["mae"], data[candidate][k]["mae"]

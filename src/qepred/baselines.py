@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 from sklearn.decomposition import PCA
@@ -642,7 +643,18 @@ def sentiment_report(model: SentimentModel, config: Design) -> dict[str, object]
     )
 
 
-type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel
+@runtime_checkable
+class Reported(Protocol):
+    """A reference model defined in its own module that reports its own selection."""
+
+    def predict(self, rows: list[Observation]) -> Forecast: ...
+
+    def unseen(self, rows: list[Observation]) -> int: ...
+
+    def report(self, config: Design) -> dict[str, object]: ...
+
+
+type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel | Reported
 
 
 def fit_baselines(
@@ -682,6 +694,8 @@ def firm_report(model: FirmBias, config: Design) -> dict[str, object]:
 
 def describe(model: Reference, config: Design) -> dict[str, object]:
     """Selection details for `selection.json`."""
+    if isinstance(model, Reported):
+        return model.report(config)
     if isinstance(model, ConstantShift):
         return dict(
             kind="constant_shift",
@@ -705,7 +719,7 @@ def imputations(
         found = {
             t: m.unseen(rows)
             for t, m in pair.items()
-            if isinstance(m, LinearModel | SentimentModel)
+            if isinstance(m, (LinearModel, SentimentModel, Reported))
         }
         if found:
             counts[name] = found

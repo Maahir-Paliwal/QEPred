@@ -24,6 +24,8 @@ from .evaluate import (
     summary,
     volatility,
 )
+from .extract import ExtractCache, attach, open_cache
+from .extract_models import fit_extract_models
 from .financials import TARGETS, Target
 from .matrix import MODELS
 from .models import Baseline, Model, baseline, fit, outcomes
@@ -38,11 +40,19 @@ class Experiment:
 
 
 def freeze(
-    folder: Path, train: list[Observation], valid: list[Observation], config: Design
+    folder: Path,
+    train: list[Observation],
+    valid: list[Observation],
+    config: Design,
+    *,
+    extract: bool = False,
 ) -> Experiment:
     reference = {t: baseline(outcomes(train, t)) for t in TARGETS}
     models = {name: fit(name, train, valid, config) for name in MODELS}
     baselines = fit_baselines(train, valid, config)
+    if extract:
+        for name, pair in fit_extract_models(train, valid, config).items():
+            baselines[name] = {**pair}
     vols = [v for r in train if (v := volatility(r)) is not None]
     fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:
@@ -112,9 +122,11 @@ def run(
     encoder_path: Path | None = None,
     cache: Path = Path("data/embeddings.sqlite"),
     final: bool = False,
+    extract_cache: Path | None = None,
 ) -> None:
     config = Design.model_validate_json(design.read_bytes())
     db = Archive(archive)
+    signals: ExtractCache | None = open_cache(extract_cache) if extract_cache else None
     output.mkdir(parents=True, exist_ok=False)
     cache.parent.mkdir(parents=True, exist_ok=True)
     args = ["uv", "run", "--locked"]
@@ -136,11 +148,18 @@ def run(
             args += ["--encoder", str(encoder_path)]
         if final:
             args.append("--final")
-        write(output / "manifest.json", manifest(db, encoder, config, shlex.join(args), final))
+        if signals:
+            args += ["--extract-cache", str(signals.path)]
+        provenance = manifest(db, encoder, config, shlex.join(args), final)
+        if signals:
+            provenance["extract"] = signals.manifest() | {"method": signals.description}
+        write(output / "manifest.json", provenance)
         data = build(db, encoder, config)
         save_cohort(output, data)
         train, valid = data.rows["train"], data.rows["validation"]
-        fitted = freeze(output, train, valid, config)
+        if signals:
+            attach(db, train + valid, signals, encoder.info, config)
+        fitted = freeze(output, train, valid, config, extract=signals is not None)
         full = fitted.models["full"]["eps"]
         for split, rows in data.rows.items():
             save_features(output / split, rows, full)
@@ -152,6 +171,8 @@ def run(
             folder.mkdir()
             save_cohort(folder, holdout)
             test = holdout.rows["test"]
+            if signals:
+                attach(db, test, signals, encoder.info, config)
             save_features(folder / "test", test, full)
             evaluate(folder / "test", fitted, test, config)
     write(
