@@ -27,6 +27,7 @@ from .evaluate import (
 from .financials import TARGETS, Target
 from .matrix import MODELS
 from .models import Baseline, Model, baseline, fit, outcomes
+from .supervised import fit_supervised
 
 
 @dataclass
@@ -43,6 +44,7 @@ def freeze(
     reference = {t: baseline(outcomes(train, t)) for t in TARGETS}
     models = {name: fit(name, train, valid, config) for name in MODELS}
     baselines = fit_baselines(train, valid, config)
+    baselines.update(fit_supervised(train, valid, config))
     vols = [v for r in train if (v := volatility(r)) is not None]
     fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:

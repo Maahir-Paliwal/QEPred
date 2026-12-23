@@ -216,6 +216,14 @@ COMPARISONS = (
     ("linear_full", "full"),
     ("firm_bias", "sentiment_all"),
     ("sentiment_all", "full"),
+    # Supervised (PLS) news components (docs/news/news-supervised-pooling.md).
+    ("fundamentals", "pls_full"),
+    ("full", "pls_full"),
+    ("pls_no_early", "pls_full"),
+    ("linear_fundamentals", "linear_pls_full"),
+    ("median_shift", "pls_full"),
+    ("firm_bias", "pls_full"),
+    ("pls_full", "pls_weighted"),
 )
 # Paired Brier and pinball differences for the primary baseline comparisons and firm bias.
 PROBABILISTIC = (

@@ -27,6 +27,10 @@ BASELINES = {
     "sentiment_all",
     "sentiment_no_early",
     "sentiment_decay",
+    "pls_full",
+    "pls_no_early",
+    "pls_weighted",
+    "linear_pls_full",
 }
 
 
@@ -61,6 +65,8 @@ def test_frozen_holdout_and_exports(tmp_path, monkeypatch):
     assert selection["baselines"]["firm_bias"]["eps"]["kind"] == "firm_bias"
     assert "lambda" in selection["baselines"]["sentiment_decay"]["eps"]["trials"][0]
     assert "q50" in selection["baselines"]["linear_full"]["revenue"]["group_abs_sums"]
+    assert selection["baselines"]["pls_full"]["eps"]["kind"] == "pls_xgboost"
+    assert selection["baselines"]["linear_pls_full"]["eps"]["kind"] == "linear_pls"
     for name in ("metrics.json", "model_predictions.jsonl"):
         assert checksum(dev / "validation" / name) == checksum(final / "validation" / name)
     test = final / "holdout" / "test"
