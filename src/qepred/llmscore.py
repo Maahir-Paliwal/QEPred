@@ -148,17 +148,21 @@ def precompute(
     done = cache.digests()
     counts: Counter[str] = Counter()
     began = time.monotonic()
+    building = 0.0  # seconds spent selecting articles and building prompts
     for event in events(db, config):
         if limit is not None and counts["scored events"] + counts["cached events"] >= limit:
             break
         if cache.model.training_data_end >= cutoff(event, config.buffer_minutes):
             counts["excluded: language model not available"] += 1
             continue
+        start = time.monotonic()
         try:
             context = context_from_event(db, encoder, event, policy)
         except Excluded as error:
             counts[f"excluded: {error}"] += 1
             continue
+        finally:
+            building += time.monotonic() - start
         todo = [r for item in requests(context) for r in item[4:] if r.digest not in done]
         if not todo:
             counts["cached events"] += 1
@@ -174,7 +178,10 @@ def precompute(
         counts["scored events"] += 1
         if counts["scored events"] % 10 == 0:
             rate = (time.monotonic() - began) / counts["scored events"]
-            log(f"{counts['scored events']} events scored, {rate:.1f} s/event")
+            log(
+                f"{counts['scored events']} events scored, {rate:.1f} s/event, "
+                f"{building:.0f} s building prompts"
+            )
     return counts
 
 
