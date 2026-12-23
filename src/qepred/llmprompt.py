@@ -18,7 +18,7 @@ from typing import Literal
 from .archive import Archive
 from .contracts import Article, Event
 from .dataset import Design, Observation
-from .encoding import Encoder, Encodings, ModelInfo
+from .encoding import Embedding, Encoder, EncoderInfo, Encodings, ModelInfo, TextEncoder
 from .financials import TARGETS, Evidence, Policy, Target, estimate, fundamentals, history
 from .news import WINDOWS, articles_as_of, cluster, window
 from .timing import Excluded, cutoff
@@ -205,7 +205,31 @@ def select(headlines: Sequence[Headline]) -> tuple[Headline, ...]:
     return tuple(sorted(chosen, key=lambda h: (h.published, h.source_id)))
 
 
-def headlines(articles: list[Article], encodings: Encodings) -> list[Headline]:
+class TextOnly:
+    """Stands in for the encoder when duplicate detection ignores embeddings.
+
+    `news.duplicate` reads embeddings only with a calibrated `duplicate_threshold`;
+    without one, the stories are the same and no vectors need to be read.
+    """
+
+    PLACEHOLDER = Embedding(text_sha256="0" * 64, vector=[1.0], sentiment=0.0)
+
+    def __init__(self, info: EncoderInfo):
+        if info.duplicate_threshold is not None:
+            raise ValueError("embeddings are needed for duplicate detection")
+        self.info = info
+
+    def encode(self, article: Article) -> Embedding:
+        return self.PLACEHOLDER
+
+
+def clustering(encoder: Encoder, articles: list[Article]) -> TextEncoder:
+    if encoder.info.duplicate_threshold is None:
+        return TextOnly(encoder.info)
+    return Encodings(encoder, articles)
+
+
+def headlines(articles: list[Article], encodings: TextEncoder) -> list[Headline]:
     """Canonical stories (the clustering `news.py` uses) with their syndication counts."""
     return [
         Headline(
@@ -221,7 +245,7 @@ def headlines(articles: list[Article], encodings: Encodings) -> list[Headline]:
 
 
 def variant_headlines(
-    articles: list[Article], previous: datetime, at: datetime, encodings: Encodings
+    articles: list[Article], previous: datetime, at: datetime, encodings: TextEncoder
 ) -> dict[Variant, tuple[Headline, ...]]:
     """Restricted variants are reclustered on their own articles, as `dataset` does."""
     result: dict[Variant, tuple[Headline, ...]] = {}
@@ -260,7 +284,7 @@ def context_from_row(db: Archive, encoder: Encoder, row: Observation) -> Context
         row.consensus("revenue"),
         surprise(surprises, "eps"),
         surprise(surprises, "revenue"),
-        variant_headlines(articles, previous, row.at, Encodings(encoder, articles)),
+        variant_headlines(articles, previous, row.at, clustering(encoder, articles)),
     )
 
 
@@ -288,7 +312,7 @@ def context_from_event(db: Archive, encoder: Encoder, event: Event, policy: Poli
         consensus.revenue,
         surprise(surprises, "eps"),
         surprise(surprises, "revenue"),
-        variant_headlines(articles, previous, at, Encodings(encoder, articles)),
+        variant_headlines(articles, previous, at, clustering(encoder, articles)),
     )
 
 

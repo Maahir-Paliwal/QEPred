@@ -9,7 +9,7 @@ import pytest
 from qepred import llmprompt
 from qepred.archive import Archive
 from qepred.dataset import build
-from qepred.encoding import Encoder, ModelInfo
+from qepred.encoding import Encoder, Encodings, ModelInfo
 from qepred.financials import Policy
 from qepred.llmprompt import (
     DESIGNS,
@@ -237,3 +237,14 @@ def test_prompt_boundaries_keep_token_prefixes():
         assert all(s[0].isalpha() for s in stems.values())
     for pairs in VERBALISERS.values():
         assert all(c.startswith(" ") and c[1].isalpha() for p in pairs.values() for c in sum(p, ()))
+
+
+def test_text_only_clustering_matches_embeddings(archive):
+    db = Archive(archive)
+    encoder = Encoder(archive, sqlite3.connect(":memory:"))
+    articles = db.articles[next(iter(db.companies))]
+    stories = llmprompt.headlines(articles, Encodings(encoder, articles))
+    assert llmprompt.headlines(articles, llmprompt.clustering(encoder, articles)) == stories
+    calibrated = encoder.info.model_copy(update={"duplicate_threshold": 0.9})
+    with pytest.raises(ValueError):
+        llmprompt.TextOnly(calibrated)
