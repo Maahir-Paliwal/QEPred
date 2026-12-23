@@ -83,7 +83,10 @@ def normalize(
     known: list[Period],
     buffer_minutes: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Estimate rows, reported rows and contract-valid consensus snapshots for one company."""
+    """Estimate rows, reported rows and contract-valid consensus snapshots for one company.
+
+    Snapshots are written only for releases whose 8-K agrees with the provider's date and time.
+    """
     common = {"company": issuer.company, "ticker": issuer.ticker, "preliminary": True}
     listed = reports(earn.body)
     reported = {r.label_end: r for r in listed if "duplicate_label" not in r.flags}
@@ -133,7 +136,11 @@ def normalize(
             "period_end": str(quarter.end) if quarter else None,
             "assumed_effective": when.cutoff.isoformat() if when and when.cutoff else None,
         }
-        if quarter and when and when.cutoff and not BLOCKING & set(flags):
+        if when and when.cutoff and when.agreement != "agree":
+            # The release time is unverified, so the assumed effective time may follow the
+            # real release (AV's reportTime is wrong for some Costco and Microsoft quarters).
+            flags.append("snapshot_withheld_unverified_release")
+        elif quarter and when and when.cutoff and not BLOCKING & set(flags):
             try:
                 snapshot = consensus(issuer.company, e, quarter, when, est)
                 snapshots.append(snapshot.model_dump(mode="json"))

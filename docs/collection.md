@@ -118,7 +118,7 @@ Every run rebuilds these files from the cache.
 | --- | --- |
 | `estimates.jsonl` | Every `fiscal quarter` estimate row, with `undated: true`, the mapped SEC period, the assumed effective time and flags |
 | `reported.jsonl` | Every reported quarter: provider EPS, SEC diluted GAAP EPS, release timing and its agreement with SEC |
-| `consensus_snapshots.jsonl` | Records matching the `Consensus` contract, for reported quarters mapped to an SEC period |
+| `consensus_snapshots.jsonl` | Records matching the `Consensus` contract, for reported quarters mapped to an SEC period whose release time an 8-K confirms |
 | `failed.json` | Symbols the provider rejected |
 | `run.json` | Completeness, stop reason, requests used and left, counts per company, timing and basis agreement, flag totals |
 
@@ -147,7 +147,12 @@ average is not zero.
 - **Availability.** Estimates have no date. Each consensus record is assumed effective
   at its event's prediction cutoff, and `estimates.jsonl` repeats that time as
   `assumed_effective`. This makes the record usable only at that cutoff. The
-  retrieval time is the only verified availability.
+  retrieval time is the only verified availability. A snapshot is written only when the
+  release agrees with its 8-K (`agreement` is `agree`). Otherwise the cutoff rests on an
+  unverified or conflicting release time and may follow the real release (`reportTime`
+  is wrong for some Costco and Microsoft quarters), so the estimate row stays in
+  `estimates.jsonl` flagged `snapshot_withheld_unverified_release`. The assembler already
+  drops such events, so the archive's consensus table does not change.
 - **Release timing.** `reportTime` gives the category: `pre-market` is BMO and
   `post-market` is AMC. It is checked against the first original 8-K item 2.02 accepted
   on the reported date or up to three days later (`estimates.matching`, the rule the

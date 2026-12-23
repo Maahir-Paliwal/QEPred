@@ -456,6 +456,29 @@ def test_normalize_builds_contract_valid_consensus():
     assert r["timing"] == "BMO" and r["agreement"] == "agree"
 
 
+def test_consensus_is_withheld_when_the_release_is_unverified():
+    issuer = Issuer(company="cik-354950", ticker="HD", cik=354950)
+    est = response("EARNINGS_ESTIMATES", {"symbol": "HD", "estimates": [ROW]})
+    reported = {
+        "fiscalDateEnding": "2025-04-30",
+        "reportedDate": "2025-05-20",
+        "reportedEPS": "3.56",
+        "estimatedEPS": "3.60",
+        "surprise": "-0.04",
+        "reportTime": "pre-market",
+    }
+    earn = response("EARNINGS", {"symbol": "HD", "quarterlyEarnings": [reported]})
+    known: list[Period] = periods(FACTS)
+    for accepted, agreement in (
+        ([], "no_8k"),  # no filing: the provider's time is unverified
+        ([at("2025-05-20T20:30:00+00:00")], "time_mismatch"),  # filed after the close
+    ):
+        est_rows, rep_rows, snaps = normalize(issuer, est, earn, accepted, known, 5)
+        assert rep_rows[0]["agreement"] == agreement and snaps == []
+        assert "snapshot_withheld_unverified_release" in est_rows[0]["flags"]
+        assert est_rows[0]["eps"] is not None  # the raw estimate row is kept
+
+
 def test_unparseable_numbers_raise():
     with pytest.raises(ValueError):
         estimates({"estimates": [ROW | {"eps_estimate_average": "n/a"}]})
