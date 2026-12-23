@@ -1,8 +1,35 @@
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from qepred.evaluate import clustered, metrics
+from qepred.evaluate import (
+    COMPARISONS,
+    PROBABILISTIC,
+    brier_loss,
+    clustered,
+    comparisons,
+    metrics,
+    pinball,
+    probabilistic,
+    quantile_loss,
+)
 from qepred.models import Forecast
+from tests.stubs import stub_results, stub_rows
+
+# Models in the comparisons before the reference baselines, in first-use order.
+ORIGINAL = [
+    "consensus",
+    "fundamentals",
+    "full",
+    "market_control",
+    "sentiment_volume",
+    "pooled",
+    "no_early",
+    "early",
+    "late",
+]
 
 
 def test_scores_and_units():
@@ -26,3 +53,36 @@ def test_firm_balance():
     report = clustered(delta, ["a", "a", "b"], 42)
     assert report["equal_weight_gain"] == -0.5
     assert report["bootstrap_95"] == [-2.0, 1.0]
+
+
+def test_default_comparisons_unchanged():
+    """The fixture was written by comparisons() before the `loss` argument existed."""
+    names = ORIGINAL + [n for pair in COMPARISONS for n in pair if n not in ORIGINAL]
+    rows = stub_rows()
+    results = stub_results(list(dict.fromkeys(names)))
+    fixture = Path(__file__).parent / "fixtures" / "comparisons_default.json"
+    expected = json.loads(fixture.read_text())
+    report = comparisons(rows, results, 42)
+    assert set(expected) < set(report)
+    for key, value in expected.items():
+        assert json.dumps(report[key], indent=2) == json.dumps(value, indent=2)
+    assert comparisons(rows, results, 42, pairs=COMPARISONS[:8]) == expected
+
+
+def test_paired_probabilistic_losses():
+    rows = stub_rows()
+    names = list(dict.fromkeys(n for pair in PROBABILISTIC for n in pair))
+    results = stub_results(names)
+    report = probabilistic(rows, results, 42)
+    base, candidate = PROBABILISTIC[0]
+    y = np.array([r.y["eps"] for r in rows])
+    gains = report["brier"][f"eps/{candidate}_vs_{base}"]
+    a, b = results[base]["eps"], results[candidate]["eps"]
+    assert gains["mean_gain"] == pytest.approx(
+        np.mean((a.probability - (y > 0)) ** 2) - np.mean((b.probability - (y > 0)) ** 2)
+    )
+    assert "mae_gain" not in gains
+    expected = np.mean([pinball(y, a.low, 0.1), pinball(y, a.median, 0.5), pinball(y, a.high, 0.9)])
+    assert quantile_loss(y, a).mean() == pytest.approx(expected)
+    assert brier_loss(y, a).shape == y.shape
+    assert set(report["pinball"]) == set(report["brier"])

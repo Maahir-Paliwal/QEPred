@@ -10,6 +10,7 @@ from statistics import median
 
 from .archive import Archive
 from .artifacts import lines, manifest, predictions, save_cohort, save_features, write
+from .baselines import Reference, describe, fit_baselines, imputations
 from .dataset import Design, Observation, build
 from .encoding import Encoder, checksum
 from .evaluate import (
@@ -18,6 +19,7 @@ from .evaluate import (
     comparisons,
     importance,
     plot_reliability,
+    probabilistic,
     score,
     summary,
     volatility,
@@ -31,6 +33,7 @@ from .models import Baseline, Model, baseline, fit, outcomes
 class Experiment:
     reference: dict[Target, Baseline]
     models: dict[str, dict[Target, Model]]
+    baselines: dict[str, dict[Target, Reference]]
     volatility_median: float | None
 
 
@@ -39,8 +42,9 @@ def freeze(
 ) -> Experiment:
     reference = {t: baseline(outcomes(train, t)) for t in TARGETS}
     models = {name: fit(name, train, valid, config) for name in MODELS}
+    baselines = fit_baselines(train, valid, config)
     vols = [v for r in train if (v := volatility(r)) is not None]
-    fitted = Experiment(reference, models, median(vols) if vols else None)
+    fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:
         pickle.dump(fitted, stream)
     write(
@@ -62,6 +66,10 @@ def freeze(
                 }
                 for name, pair in models.items()
             },
+            "baselines": {
+                name: {t: describe(m, config) for t, m in pair.items()}
+                for name, pair in baselines.items()
+            },
         },
     )
     return fitted
@@ -79,12 +87,16 @@ def evaluate(path: Path, fitted: Experiment, rows: list[Observation], config: De
             x = model.inputs(rows)
             results[name][t] = model.forecast(x)
             contributions[f"{name}/{t}"] = importance(model, x, outcomes(rows, t), seed)
+    for name, references in fitted.baselines.items():
+        results[name] = {t: model.predict(rows) for t, model in references.items()}
     lines(path / "model_predictions.jsonl", predictions(rows, results))
     scores = score(rows, results, fitted.volatility_median)
     write(path / "metrics.json", scores)
     (path / "report.md").write_text(summary(scores, config.preliminary, path.name == "validation"))
     write(path / "importance.json", contributions)
     write(path / "comparisons.json", comparisons(rows, results, seed))
+    write(path / "probabilistic_comparisons.json", probabilistic(rows, results, seed))
+    write(path / "baseline_imputation.json", imputations(fitted.baselines, rows))
     write(
         path / "quantile_crossings.json",
         {name: {t: f.crossings for t, f in pair.items()} for name, pair in results.items()},

@@ -581,3 +581,73 @@ def sentiment_report(model: SentimentModel, config: Design) -> dict[str, object]
             k: dict(zip(prep.outputs, v.tolist(), strict=True)) for k, v in values.items()
         },
     )
+
+
+type Reference = ConstantShift | FirmBias | LinearModel | SentimentModel
+
+
+def fit_baselines(
+    train: list[Observation], valid: list[Observation], config: Design
+) -> dict[str, dict[Target, Reference]]:
+    """Fit every reference baseline. Call before any holdout feature is built."""
+    fitted: dict[str, dict[Target, Reference]] = {
+        "median_shift": {t: median_shift(outcomes(train, t)) for t in TARGETS},
+        "mean_shift": {t: mean_shift(outcomes(train, t)) for t in TARGETS},
+        "firm_bias": {t: fit_firm_bias(train, valid, t, config) for t in TARGETS},
+    }
+    for name in LINEAR:
+        fitted[f"linear_{name}"] = {**fit_linear(name, train, valid, config)}
+    for variant in SENTIMENT:
+        fitted[variant] = {**fit_sentiment(variant, train, valid, config)}
+    return fitted
+
+
+def firm_report(model: FirmBias, config: Design) -> dict[str, object]:
+    return dict(
+        w=model.w,
+        kappa=model.kappa,
+        strength=model.strength,
+        center=model.center,
+        residual_quantiles=model.residual_quantiles.tolist(),
+        prior=model.prior,
+        grid_edge=dict(
+            kappa=edge(model.kappa, config.shrinkage),
+            w=None if model.w is None else edge(model.w, config.persistence_weights),
+            strength=edge(model.strength, config.beat_strengths),
+        ),
+        trials=model.trials,
+        strengths=model.strengths,
+        fallbacks=model.fallbacks,
+    )
+
+
+def describe(model: Reference, config: Design) -> dict[str, object]:
+    """Selection details for `selection.json`."""
+    if isinstance(model, ConstantShift):
+        return dict(
+            kind="constant_shift",
+            shift=model.shift,
+            quantiles=model.quantiles.tolist(),
+            beat_rate=model.beat_rate,
+        )
+    if isinstance(model, FirmBias):
+        return {"kind": "firm_bias", **firm_report(model, config)}
+    if isinstance(model, LinearModel):
+        return {"kind": "linear", **linear_report(model, config)}
+    return {"kind": "sentiment", **sentiment_report(model, config)}
+
+
+def imputations(
+    fitted: dict[str, dict[Target, Reference]], rows: list[Observation]
+) -> dict[str, dict[Target, int]]:
+    """Values missing only outside training, imputed with no indicator, per model."""
+    counts = {}
+    for name, pair in fitted.items():
+        found = {
+            t: m.unseen(rows)
+            for t, m in pair.items()
+            if isinstance(m, LinearModel | SentimentModel)
+        }
+        if found:
+            counts[name] = found
+    return counts
