@@ -11,17 +11,20 @@ from qepred.analogues import (
     MIN_HISTORY,
     VARIANTS,
     Past,
+    Scaler,
     Setting,
     candidates,
     eligible,
     firm_means,
     fit_analogues,
     fit_representation,
+    fit_scaler,
     make_pool,
     query_votes,
     similarity,
     simplest,
     vote,
+    weighted_median,
 )
 from qepred.archive import Archive
 from qepred.baselines import fit_firm_biases
@@ -170,6 +173,7 @@ def test_votes_weights_and_ties():
     assert uniform is not None
     assert uniform.indices.tolist() == [0, 2]  # stable order among equal similarities
     assert uniform.shift == 2.0 and uniform.beat == 1.0 and uniform.effective == 2.0
+    assert uniform.median == 1.0
     np.testing.assert_allclose(uniform.spread, [-0.8, 0.8])
     every = vote(cosine, allowed, residuals, beats, 40, None)
     assert every is not None and len(every.indices) == 4
@@ -299,3 +303,44 @@ def test_articles_after_the_cutoff_do_not_change_forecasts(archive, splits):
     for pair in fitted.values():
         for model in pair.values():
             np.testing.assert_array_equal(model.predict([again]).point, model.predict([row]).point)
+
+
+def test_weighted_median():
+    values = np.array([3.0, 1.0, 2.0, 100.0])
+    assert weighted_median(values, np.full(4, 0.25)) == 2.0
+    assert weighted_median(values, np.array([0.1, 0.1, 0.1, 0.7])) == 100.0
+    assert weighted_median(values, np.array([0.6, 0.2, 0.1, 0.1])) == 3.0
+
+
+def test_scale_is_point_in_time_floored_and_pooled():
+    day = timedelta(days=1)
+    scaler = Scaler(
+        0.02,
+        0.5,
+        [
+            ("a", START, START + day, 0.2),
+            ("a", START + day, START + 2 * day, 0.4),
+            ("a", START + 3 * day, START + 3 * day + timedelta(hours=1), 9.0),  # same cutoff
+            ("a", START + 2 * day, START + 4 * day, 7.0),  # label public after the cutoff
+            ("b", START, START + day, 0.001),
+            ("b", START + day, START + 2 * day, 0.001),
+        ],
+    )
+    at = START + 3 * day
+    assert scaler.scale("a", at) == (pytest.approx(0.3), False)
+    assert scaler.scale("a", START + 1.5 * day) == (0.5, True)  # one earlier event: pooled
+    assert scaler.scale("c", at) == (0.5, True)
+    assert scaler.scale("b", at) == (0.02, False)  # floored
+
+
+def test_normalised_residuals_are_scale_free():
+    rows = random_rows()
+    residuals = outcomes(rows, "eps")
+    bigger = np.where([r.company.company == "f1" for r in rows], 100 * residuals, residuals)
+    small, _ = fit_scaler(rows, residuals, 1e-9).scales(rows)
+    large, _ = fit_scaler(rows, bigger, 1e-9).scales(rows)
+    firm = np.array([r.company.company == "f1" for r in rows])
+    history = np.array([i >= 4 * MIN_HISTORY for i in range(len(rows))])  # two earlier events
+    np.testing.assert_allclose(
+        (bigger / large)[firm & history], (residuals / small)[firm & history]
+    )

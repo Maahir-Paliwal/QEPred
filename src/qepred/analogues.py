@@ -5,7 +5,10 @@ standardized fundamentals and surprise-history vector. A block is firm-demeaned 
 firm's earlier *training* events whose cutoff precedes the event's cutoff, then whitened by
 a PCA fitted on training blocks. Neighbours are training events of other firms whose label
 was public before the query's cutoff, ranked by cosine similarity over the blocks both
-events have. They vote on the residual surprise left by the frozen `firm_bias` forecast.
+events have. They vote on the residual surprise left by the frozen `firm_bias` forecast, in
+firm-relative units: each residual is divided by its firm's point-in-time residual scale,
+clipped to fixed training quantiles, and the vote is multiplied back by the query firm's
+scale.
 Every learned quantity uses training rows; validation only selects (d, k, temperature).
 """
 
@@ -28,6 +31,9 @@ MIN_HISTORY = 2  # earlier training events of the firm needed to demean a block
 SHRINK = 0.5  # weight on the neighbours' residual quantiles against the training ones
 BEAT_STRENGTH = 10.0  # beta-prior pseudo-count at the training beat rate
 FUNDAMENTAL_GROUPS = ("fundamentals", "surprises")
+# Round 2 (designed after seeing validation): residuals are voted in firm-relative units.
+SCALE_FLOORS: dict[Target, float] = {"eps": 0.02, "revenue": 0.002}
+CLIP = (0.05, 0.95)  # training quantiles of normalised residuals that bound each vote
 # Variant: (news subset, or None for fundamentals; blocks).
 VARIANTS: dict[str, tuple[str | None, tuple[str, ...]]] = {
     "analog_news": ("all", WINDOWS),
@@ -228,6 +234,14 @@ class Vote:
     spread: Array  # q10 and q90 of the neighbours' residuals around the weighted mean
     beat: float
     effective: float
+    median: float  # weighted median of the neighbours' residuals; a diagnostic only
+
+
+def weighted_median(values: Array, w: Array) -> float:
+    """Smallest value whose cumulative weight, in sorted order, reaches one half."""
+    order = np.argsort(values, kind="stable")
+    cumulative = np.cumsum(w[order])
+    return float(values[order][np.searchsorted(cumulative, 0.5 * cumulative[-1])])
 
 
 def vote(
@@ -240,7 +254,15 @@ def vote(
     w = weights(cosine[chosen], temperature)
     shift = float(w @ residuals[chosen])
     spread = np.quantile(residuals[chosen] - shift, [0.1, 0.9])
-    return Vote(chosen, w, shift, spread, float(w @ beats[chosen]), float(1.0 / np.sum(w**2)))
+    return Vote(
+        chosen,
+        w,
+        shift,
+        spread,
+        float(w @ beats[chosen]),
+        float(1.0 / np.sum(w**2)),
+        weighted_median(residuals[chosen], w),
+    )
 
 
 @dataclass
@@ -281,6 +303,39 @@ def base_points(rows: list[Observation], base: FirmBias, center: float) -> tuple
 
 def shifts(votes: list[Vote | None]) -> Array:
     return np.array([0.0 if v is None else v.shift for v in votes])
+
+
+def medians(votes: list[Vote | None]) -> Array:
+    return np.array([0.0 if v is None else v.median for v in votes])
+
+
+@dataclass
+class Scaler:
+    """Firm residual scale: the median absolute training residual of the firm's events with
+    a cutoff and a public label strictly before `at`, floored. With fewer than
+    `MIN_HISTORY` such events the pooled training median absolute residual is used."""
+
+    floor: float
+    pooled: float
+    history: list[tuple[str, datetime, datetime, float]]  # firm, cutoff, label public, |r|
+
+    def scale(self, company: str, at: datetime) -> tuple[float, bool]:
+        found = [a for c, t, p, a in self.history if c == company and t < at and p < at]
+        fallback = len(found) < MIN_HISTORY
+        value = self.pooled if fallback else float(np.median(found))
+        return max(value, self.floor), fallback
+
+    def scales(self, rows: list[Observation]) -> tuple[Array, int]:
+        found = [self.scale(r.company.company, r.at) for r in rows]
+        return np.array([v for v, _ in found]), sum(f for _, f in found)
+
+
+def fit_scaler(train: list[Observation], residuals: Array, floor: float) -> Scaler:
+    history = sorted(
+        (r.company.company, r.at, r.event.effective_timestamp, float(abs(e)))
+        for r, e in zip(train, residuals, strict=True)
+    )
+    return Scaler(floor, float(np.median(np.abs(residuals))), history)
 
 
 def candidates(config: Design, size: int) -> list[Setting]:
@@ -341,24 +396,28 @@ class Analogue:
     representation: Representation
     pool: Pool
     residuals: Array
+    normalised: Array  # firm-relative training residuals, clipped to `clip`
+    clip: Array
+    scaler: Scaler
     beats: Array
     base: FirmBias
     center: float
     setting: Setting
-    offsets: Array
+    offsets: Array  # in firm-relative units
     prior: float
     trials: list[dict[str, float | None]]
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def votes(self, rows: list[Observation]) -> list[Vote | None]:
         z, mask = self.representation.embed(rows)
-        return query_votes(rows, z, mask, self.pool, self.residuals, self.beats, self.setting)
+        return query_votes(rows, z, mask, self.pool, self.normalised, self.beats, self.setting)
 
     def predict(self, rows: list[Observation]) -> Forecast:
         base, _ = base_points(rows, self.base, self.center)
+        scale, _ = self.scaler.scales(rows)
         votes = self.votes(rows)
-        point = base + shifts(votes)
-        spread = np.array(
+        point = base + scale * shifts(votes)
+        spread = scale[:, None] * np.array(
             [
                 self.offsets if v is None else SHRINK * v.spread + (1 - SHRINK) * self.offsets
                 for v in votes
@@ -398,6 +457,9 @@ class Analogue:
             prior=self.prior,
             center=self.center,
             residual_offsets=self.offsets.tolist(),
+            scale_floor=self.scaler.floor,
+            pooled_scale=self.scaler.pooled,
+            clip=self.clip.tolist(),
             pool_size=len(self.pool.keys),
             trials=self.trials,
             diagnostics=self.diagnostics,
@@ -425,23 +487,39 @@ def fit_analogue(
     valid_base, valid_fallbacks = base_points(valid, base, center)
     residuals = y - train_base
     beats = (y > 0).astype(float)
+    scaler = fit_scaler(train, residuals, SCALE_FLOORS[target])
+    train_scale, train_scale_fallbacks = scaler.scales(train)
+    valid_scale, valid_scale_fallbacks = scaler.scales(valid)
+    raw = residuals / train_scale
+    clip = np.quantile(raw, CLIP)
+    normalised = np.clip(raw, clip[0], clip[1])
     vz, vmask = rep.embed(valid)
     assert rep.pca is not None
     scored = []
     for s in candidates(config, int(rep.pca.n_components_)):
-        votes = query_votes(valid, vz, vmask, pool, residuals, beats, s)
-        scored.append((mae(valid_base + shifts(votes), check), s))
+        votes = query_votes(valid, vz, vmask, pool, normalised, beats, s)
+        scored.append((mae(valid_base + valid_scale * shifts(votes), check), s))
     _, setting = min(scored, key=lambda c: simplest(*c))
     # Leave-firm-out training scores: the row, its firm and labels not yet public are excluded.
-    train_votes = query_votes(train, pool.z, pool.mask, pool, residuals, beats, setting)
-    train_point = train_base + shifts(train_votes)
-    offsets = np.quantile(y - train_point, [0.1, 0.9])
-    valid_votes = query_votes(valid, vz, vmask, pool, residuals, beats, setting)
+    train_votes = query_votes(train, pool.z, pool.mask, pool, normalised, beats, setting)
+    train_point = train_base + train_scale * shifts(train_votes)
+    offsets = np.quantile((y - train_point) / train_scale, [0.1, 0.9])
+    valid_votes = query_votes(valid, vz, vmask, pool, normalised, beats, setting)
     diagnostics: dict[str, Any] = dict(
         training_leave_firm_out_mae=mae(train_point, y),
+        training_leave_firm_out_median_vote_mae=mae(
+            train_base + train_scale * medians(train_votes), y
+        ),
         training_base_mae=mae(train_base, y),
+        validation_median_vote_mae=mae(valid_base + valid_scale * medians(valid_votes), check),
         validation_base_mae=mae(valid_base, check),
         base_fallbacks=dict(train=train_fallbacks, validation=valid_fallbacks),
+        scale_fallbacks=dict(train=train_scale_fallbacks, validation=valid_scale_fallbacks),
+        scale_quantiles=dict(
+            train=np.quantile(train_scale, [0.1, 0.5, 0.9]).tolist(),
+            validation=np.quantile(valid_scale, [0.1, 0.5, 0.9]).tolist(),
+        ),
+        clipped=int(np.count_nonzero(raw != normalised)),
         without_blocks=dict(train=pool_coverage(pool.mask), validation=pool_coverage(vmask)),
         without_neighbours=dict(
             train=sum(v is None for v in train_votes),
@@ -462,9 +540,9 @@ def fit_analogue(
     if within is not None:
         wrep, wpool = within
         wz, wmask = wrep.embed(valid)
-        same = query_votes(valid, wz, wmask, wpool, residuals, beats, setting, same_firm=True)
+        same = query_votes(valid, wz, wmask, wpool, normalised, beats, setting, same_firm=True)
         diagnostics["within_firm"] = dict(
-            validation_mae=mae(valid_base + shifts(same), check),
+            validation_mae=mae(valid_base + valid_scale * shifts(same), check),
             without_neighbours=sum(v is None for v in same),
         )
     trials: list[dict[str, float | None]] = [
@@ -482,6 +560,9 @@ def fit_analogue(
         rep,
         pool,
         residuals,
+        normalised,
+        clip,
+        scaler,
         beats,
         base,
         center,
