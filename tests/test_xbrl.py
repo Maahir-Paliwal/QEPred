@@ -16,6 +16,7 @@ from qepred.xbrl import (
 from tests.fixtures.companyfacts import (
     FILINGS,
     FY,
+    H1,
     M9,
     Q1,
     Q2,
@@ -353,3 +354,71 @@ def test_q4_revenue_bridge_ignores_later_evidence_and_disagreeing_filings():
     apart = switched(380 * M)
     apart["Revenues"].append(row(Q2, 112 * M, "q2"))  # q2 reports both 1.8% apart
     assert quarter(build_switched(apart).original, Q4[1]) is None
+
+
+def freight_10qs(prior_year_in_k1):
+    """UNP-like: 10-Qs tag total revenue as Revenues and a narrower measure as RFC; the 10-K
+    tags its total revenue, for this and the prior year, as RFC only."""
+    concepts = base()
+    concepts["Revenues"] = [r for r in concepts["Revenues"] if r["accn"] != "k1"]
+    concepts[RFC] = [
+        row(Q1, 90 * M, "q1"),
+        row(Q2, 99 * M, "q2"),
+        row(H1, 189 * M, "q2"),
+        row(Q3, 108 * M, "q3"),
+        row(M9, 297 * M, "q3"),
+        row(FY, 460 * M, "k1"),
+        row(("2018-01-01", "2018-12-31"), prior_year_in_k1, "k1"),
+    ]
+    return concepts
+
+
+def test_q4_subtracts_the_10q_measure_when_its_concept_is_narrower_there():
+    result = build_switched(freight_10qs(380 * M))  # k0 reported 2018 as 380 under Revenues
+    q4 = quarter(result.original, Q4[1])
+    assert q4.revenue == 130 * M  # 460 - 330 total, not 460 - 297 freight
+    assert [quarter(result.original, q[1]).revenue for q in (Q1, Q2, Q3)] == [
+        100 * M,
+        110 * M,
+        120 * M,
+    ]
+    [flag] = [n for n in notes(result, "flag", Q4[1]) if "mismatch" in n]
+    assert flag.startswith("revenue_ytd_concept_mismatch: subtracted Revenues: ")
+    assert "q3 reports Revenues 3.3e+08 beside" in flag and "k1 reports 2018-01-01" in flag
+    [p] = [p for p in result.provenance if p.source_id == q4.source_id]
+    assert p.concepts["revenue"] == RFC and p.bridged == {"revenue": "Revenues"}
+
+
+def test_q4_stays_missing_when_the_10k_does_not_evidence_the_10q_measure():
+    result = build_switched(freight_10qs(350 * M))  # the 10-K's prior year differs
+    assert quarter(result.original, Q4[1]) is None
+    [reason] = notes(result, "excluded", Q4[1])
+    assert "ytd_concept_mismatch" in reason and "k1 does not evidence" in reason
+    assert any(n.startswith("revenue_ytd_concept_mismatch") for n in notes(result, "flag"))
+
+
+def test_q4_is_not_derived_from_a_10k_concept_narrower_than_its_total():
+    concepts = freight_10qs(380 * M)
+    concepts["Revenues"] = [r for r in concepts["Revenues"] if r["accn"] in ("k0", "q1", "q2")]
+    concepts["Revenues"].append(row(FY, 470 * M, "k1"))  # the 10-K's own total is Revenues
+    concepts[RFC] = [r for r in concepts[RFC] if r["accn"] != "q3"]
+    concepts[RFC].append(row(M9, 330 * M, "q3"))  # q3 tags its total as RFC only
+    result = build_switched(concepts)
+    assert quarter(result.original, Q4[1]) is None  # neither 470 - 330 (bridge) nor 460 - 330
+    flags = notes(result, "flag", Q4[1])
+    assert any("k1 reports Revenues 4.7e+08 beside" in n for n in flags)
+
+
+def test_derivation_is_unchanged_when_both_concepts_agree_in_each_filing():
+    concepts = freight_10qs(380 * M)
+    concepts[RFC] = [r for r in concepts[RFC] if r["accn"] == "k1"] + [
+        row(Q1, 100 * M, "q1"),
+        row(Q2, 110 * M, "q2"),
+        row(H1, 210 * M, "q2"),
+        row(Q3, 120 * M, "q3"),
+        row(M9, 330.5 * M, "q3"),  # within 0.5% of Revenues
+    ]
+    result = build_switched(concepts)
+    assert quarter(result.original, Q4[1]).revenue == 129.5 * M
+    assert not [n for n in notes(result, "flag") if "mismatch" in n]
+    assert notes(result, "derived", Q4[1]) == [f"{RFC}: year-to-date k1 minus q3"]
