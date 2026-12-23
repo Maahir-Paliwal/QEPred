@@ -1,5 +1,6 @@
 """Construct a common evaluation cohort and an auditable, purged time split."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Self
@@ -8,7 +9,7 @@ from pydantic import Field, model_validator
 
 from .archive import Archive
 from .contracts import Company, Event, Record, Timestamp
-from .encoding import Encoder, Encodings
+from .encoding import Encoder, Encodings, ModelInfo
 from .financials import Evidence, Features, Policy, Target, estimate, fundamentals, history, labels
 from .market import market_features
 from .news import WINDOWS, Pools, articles_as_of, news_features, window
@@ -85,6 +86,8 @@ class Observation:
     news: dict[str, News]
     syndication: dict[str, int]
     y: dict[Target, float]
+    # Optional precomputed text-model scores keyed by name, attached after `build`.
+    forecasts: dict[str, float] = field(default_factory=dict)
 
     @property
     def at(self) -> datetime:
@@ -105,14 +108,21 @@ class Observation:
         )
 
 
-def observation(db: Archive, event: Event, encoder: Encoder, policy: Policy) -> Observation:
+def observation(
+    db: Archive,
+    event: Event,
+    encoder: Encoder,
+    policy: Policy,
+    models: Sequence[ModelInfo] = (),
+) -> Observation:
     at = cutoff(event, policy.buffer_minutes)
     evidence = Evidence(at)
     company = db.companies[event.company]
     evidence.add("company", company)
     # Owner rule: models are available once their training text ends before the cutoff.
-    # Release dates are provenance only. Gate on the latest end across both models.
-    if encoder.info.training_data_end >= at:
+    # Release dates are provenance only. Gate on the latest end across all models,
+    # including optional extra models such as a scoring language model.
+    if max([encoder.info.training_data_end, *(m.training_data_end for m in models)]) >= at:
         raise Excluded("text model training data does not end before cutoff")
     c = estimate(db, event, at, policy)
     evidence.add("consensus", c)
@@ -154,7 +164,14 @@ class Dataset:
     exclusions: list[dict[str, object]] = field(default_factory=list)
 
 
-def build(db: Archive, encoder: Encoder, design: Design, *, holdout: bool = False) -> Dataset:
+def build(
+    db: Archive,
+    encoder: Encoder,
+    design: Design,
+    *,
+    holdout: bool = False,
+    models: Sequence[ModelInfo] = (),
+) -> Dataset:
     if not design.preliminary and (
         not 100 <= len(db.companies) <= 300 or all(c.megacap for c in db.companies.values())
     ):
@@ -185,7 +202,7 @@ def build(db: Archive, encoder: Encoder, design: Design, *, holdout: bool = Fals
             }[split]
             if event.effective_timestamp >= boundary:
                 raise Excluded("label not yet available at split boundary")
-            data.rows[split].append(observation(db, event, encoder, policy))
+            data.rows[split].append(observation(db, event, encoder, policy, models))
         except Excluded as error:
             if holdout and (at is None or not design.test_start <= at < design.end):
                 continue  # already audited during development
