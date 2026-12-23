@@ -219,6 +219,8 @@ COMPARISONS = (
     # Extracted news signals (docs/news/news-llm-extract.md), fitted with --extract-cache.
     ("firm_bias", "extract_signals"),
     ("median_shift", "extract_signals"),
+    ("firm_bias", "extract_full"),
+    ("median_shift", "extract_full"),
     ("linear_fundamentals", "extract_full"),
     ("extract_no_early", "extract_full"),
     ("extract_full", "full"),
