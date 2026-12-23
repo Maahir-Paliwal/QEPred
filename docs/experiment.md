@@ -75,6 +75,9 @@ Optional settings and implementation choices follow.
 | `beat_alphas` | [0.0003, 0.001, 0.003, 0.01, 0.03] | Per-observation L1 penalty for the `linear_*` beat classifiers. |
 | `recency_lambdas` | [0, 0.5, 1, 2] | `sentiment_decay` window weights (λ², λ, 1) for early, middle and late. |
 | `pls_components` | [1, 2, 3, 4, 6] | Supervised (PLS) news component counts for the `pls_*` models ([supervised pooling](news/news-supervised-pooling.md)). |
+| `analog_dimensions` | [16, 32] | Whitened PCA components for the `analog_*` models, capped at the fitted size. |
+| `analog_neighbours` | [5, 10, 20, 40] | Number of neighbours k for the `analog_*` models. |
+| `analog_temperatures` | [0.05, 0.1] | Softmax temperatures on cosine similarity for the `analog_*` models; uniform weights are always a candidate. |
 
 Baseline grids must be strictly increasing. Fix them before any run and never widen
 them after seeing validation results.
@@ -137,6 +140,7 @@ test if a person has already inspected that period.
 | `pls_full`, `pls_no_early`, `pls_weighted` | `full` (or `no_early`) with PLS scores of the window pools in place of PCA components: one projection per target fitted on stacked training pools, cross-fitted by calendar year for training rows. `pls_weighted` uses fixed relevance-weighted pools ([supervised pooling](news/news-supervised-pooling.md)). |
 | `linear_pls_full` | `linear_full`'s learner on `pls_full`'s inputs and projection. |
 | `proj_signals`, `proj_full`, `proj_no_early` | L1 linear quantile and logistic models on news scored by a ridge projection learned from article-level next-session market-adjusted returns: the firm four-quarter mean surprise, or the `linear_fundamentals` inputs, plus the mean projected score and story count per window and overall. `proj_no_early` uses the reclustered middle and late windows only. Training rows use a projection fitted without their own news years ([return projection](news/news-return-projection.md)). |
+| `analog_news`, `analog_no_early`, `analog_fundamentals` | `firm_bias` plus the mean residual of the k most similar training events of other firms, by firm-demeaned, whitened news pools (all windows, or the reclustered middle and late windows) or by fundamentals and surprise history ([analogues](news/news-analogues.md)). |
 
 For each semantic model, fit PCA to nonempty **training** pools from its allowed
 windows. Evaluate 32, 16 and 64 components by validation median MAE for each

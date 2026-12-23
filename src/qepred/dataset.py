@@ -50,6 +50,10 @@ class Design(Record):
     beat_strengths: list[float] = Field(default=[0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 64.0], min_length=1)
     # Supervised (PLS) news component counts, fixed before any validation result was seen.
     pls_components: list[int] = Field(default=[1, 2, 3, 4, 6], min_length=1)
+    # Analogue (nearest-neighbour) grids; uniform weights are always a candidate.
+    analog_dimensions: list[int] = Field(default=[16, 32], min_length=1)
+    analog_neighbours: list[int] = Field(default=[5, 10, 20, 40], min_length=1)
+    analog_temperatures: list[float] = Field(default=[0.05, 0.1], min_length=1)
 
     @model_validator(mode="after")
     def validate_design(self) -> Self:
@@ -64,6 +68,9 @@ class Design(Record):
         grid("recency_lambdas", self.recency_lambdas, 0, None)
         grid("beat_strengths", self.beat_strengths, 0, None, open_low=True)
         grid("pls_components", [float(k) for k in self.pls_components], 1, None)
+        grid("analog_dimensions", [float(d) for d in self.analog_dimensions], 1, None)
+        grid("analog_neighbours", [float(k) for k in self.analog_neighbours], 1, None)
+        grid("analog_temperatures", self.analog_temperatures, 0, None, open_low=True)
         if not self.preliminary and (
             (self.validation_start - self.train_start).days < 3 * 365
             or (self.test_start - self.validation_start).days < 365

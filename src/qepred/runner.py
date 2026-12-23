@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
+from .analogues import fit_analogues
 from .archive import Archive
 from .artifacts import lines, manifest, predictions, save_cohort, save_features, write
 from .baselines import Reference, describe, fit_baselines, imputations
@@ -55,6 +56,8 @@ def freeze(
     if projection is not None:
         stage, starts = projection
         baselines |= fit_projection_models(stage, train, valid, config, starts)
+    for name, pair in fit_analogues(train, valid, config, baselines["firm_bias"]).items():
+        baselines[name] = {**pair}
     vols = [v for r in train if (v := volatility(r)) is not None]
     fitted = Experiment(reference, models, baselines, median(vols) if vols else None)
     with (folder / "models.pkl").open("xb") as stream:

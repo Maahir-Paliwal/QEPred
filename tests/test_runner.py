@@ -35,6 +35,9 @@ BASELINES = {
     "proj_signals",
     "proj_full",
     "proj_no_early",
+    "analog_news",
+    "analog_no_early",
+    "analog_fundamentals",
 }
 
 
@@ -42,7 +45,8 @@ def test_frozen_holdout_and_exports(tmp_path, monkeypatch):
     archive = tmp_path / "archive"
     generate(archive, 6, 12)
     spec = tmp_path / "config.json"
-    spec.write_text(design().model_dump_json())
+    # The fixture has too few firm-demeaned training blocks for 16 analogue dimensions.
+    spec.write_text(design().model_copy(update={"analog_dimensions": [2, 3]}).model_dump_json())
     cache = tmp_path / "cache"
     dev, final = tmp_path / "development", tmp_path / "final"
     builds = []
